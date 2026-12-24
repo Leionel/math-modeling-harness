@@ -5,9 +5,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, MutableMapping
+from typing import Any
 
 V2 = "2.0"
 ROLE_LIFECYCLE = {

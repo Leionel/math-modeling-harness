@@ -9,9 +9,10 @@ adapter; callers never need to grow another v1/v2 branch.
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from _common import load_structured, resolve_path
 from profiles.normalization import NormalizationError, normalize_manifest, resolve_profile

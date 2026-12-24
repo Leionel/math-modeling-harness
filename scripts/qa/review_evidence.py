@@ -17,10 +17,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 try:  # Support both direct CLI execution and package-level test imports.
     from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore  # noqa: E402

@@ -14,8 +14,9 @@ import shutil
 import subprocess
 import sys
 import shlex
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 
 STAGES = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
