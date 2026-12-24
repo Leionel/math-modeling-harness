@@ -51,7 +51,32 @@ def _relative_source_path(path: Path, root: Path) -> Path:
     relative = path.relative_to(root)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError(f"template path escapes root: {path}")
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"symlink is not allowed in template root: {relative.as_posix()}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"template path escapes root: {relative.as_posix()}")
     return relative
+
+
+def _iter_template_entries(template_root: Path) -> list[tuple[Path, Path]]:
+    entries: list[tuple[Path, Path]] = []
+    stack = [template_root]
+    while stack:
+        directory = stack.pop()
+        for entry in sorted(directory.iterdir()):
+            relative = _relative_source_path(entry, template_root)
+            if entry.is_dir():
+                if entry.name in IGNORED_DIRECTORY_NAMES:
+                    continue
+                entries.append((entry, relative))
+                stack.append(entry)
+            else:
+                entries.append((entry, relative))
+    entries.sort(key=lambda item: item[0])
+    return entries
 
 
 def _is_usable_source(path: Path, relative: Path) -> bool:
@@ -69,13 +94,15 @@ def _find_entrypoint(template_root: Path, explicit: str | None) -> Path:
         if relative.is_absolute() or ".." in relative.parts or relative.suffix.casefold() != ".tex":
             raise ValueError("--entrypoint must be a relative .tex path within --template-root")
         candidate = template_root / relative
+        _relative_source_path(candidate, template_root)
         if not candidate.is_file():
             raise ValueError(f"template entrypoint does not exist: {relative.as_posix()}")
         return candidate
 
     candidates = []
-    for path in template_root.rglob("*.tex"):
-        relative = _relative_source_path(path, template_root)
+    for path, relative in _iter_template_entries(template_root):
+        if not path.is_file() or path.suffix.casefold() != ".tex":
+            continue
         if not _is_usable_source(path, relative):
             continue
         text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -200,10 +227,12 @@ def _write_new(path: Path, content: str, *, force: bool) -> None:
 
 
 def _copy_template_tree(template_root: Path, destination: Path, entrypoint_relative: Path, *, force: bool) -> tuple[dict[str, str], list[str]]:
+    entries = _iter_template_entries(template_root)
     asset_hashes: dict[str, str] = {}
     copied: list[str] = []
-    for path in sorted(item for item in template_root.rglob("*") if item.is_file()):
-        relative = _relative_source_path(path, template_root)
+    for path, relative in entries:
+        if not path.is_file():
+            continue
         if not _is_usable_source(path, relative):
             continue
         target = destination / relative
@@ -221,8 +250,9 @@ def _tree_hash(root: Path) -> str:
     import hashlib
 
     digest = hashlib.sha256()
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        relative = _relative_source_path(path, root)
+    for path, relative in _iter_template_entries(root):
+        if not path.is_file():
+            continue
         if not _is_usable_source(path, relative):
             continue
         encoded = relative.as_posix().encode("utf-8")
@@ -284,8 +314,8 @@ def main() -> int:
         adapted_text, warnings = _adapt_preamble(original_text, args.family)
         adapted_text = _replace_document_body(adapted_text)
 
-        destination.mkdir(parents=True, exist_ok=True)
         asset_hashes, copied_files = _copy_template_tree(template_root, destination, entrypoint_relative, force=args.force)
+        destination.mkdir(parents=True, exist_ok=True)
         _write_new(destination / entrypoint_relative, adapted_text, force=True)
         _write_new(destination / "harness" / "metadata.tex", _metadata_tex(args), force=args.force)
         _write_new(destination / "harness" / "body.tex", _body_tex(args.family), force=args.force)

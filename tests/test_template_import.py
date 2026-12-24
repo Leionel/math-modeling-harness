@@ -14,9 +14,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from latex.import_user_template import (
+    _adapt_preamble,
+    _body_tex,
+    _copy_template_tree,
+    _find_entrypoint,
+    _replace_document_body,
+    _tree_hash,
+)
 from latex.safe_build import copy_project
 from latex.template_usage import validate_template_usage
-from latex.import_user_template import _adapt_preamble, _body_tex, _replace_document_body
 
 
 class TemplateImportTest(unittest.TestCase):
@@ -102,6 +109,126 @@ class TemplateImportTest(unittest.TestCase):
             isolated = root / "isolated"
             copy_project(imported, isolated)
             self.assertTrue((isolated / "fonts" / "TemplateFont.otf").is_file())
+
+    def test_import_rejects_symlinks_without_copying_canary(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="math-template-symlink-") as temp:
+            base = Path(temp)
+            canary = base / "outside_template_canary.txt"
+            canary.write_text("CANARY_OUTSIDE_TEMPLATE_ROOT\n", encoding="utf-8")
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "external.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nExternal\n\\end{document}\n",
+                encoding="utf-8",
+            )
+
+            def run_import(template_dir: Path, project_dir: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [
+                        sys.executable, str(ROOT / "scripts" / "latex" / "import_user_template.py"),
+                        "--project-root", str(project_dir),
+                        "--template-root", str(template_dir),
+                        "--destination", "paper",
+                        "--template-id", "canary-tpl",
+                        "--competition-profile", "fixture",
+                        "--family", "generic",
+                        "--title", "Canary Test",
+                        "--problem", "A",
+                        "--keywords", "test",
+                        *extra,
+                    ],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+
+            # 1. File symlink pointing outside template root
+            tpl_file = base / "user_template_file"
+            tpl_file.mkdir()
+            (tpl_file / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nDemo\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            (tpl_file / "leak.txt").symlink_to(Path("..") / "outside_template_canary.txt")
+
+            proj_file = base / "project_file"
+            result = run_import(tpl_file, proj_file)
+            self.assertNotEqual(result.returncode, 0)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertTrue(any("symlink" in err for err in payload["errors"]), payload)
+            self.assertFalse((proj_file / "paper" / "leak.txt").exists())
+
+            with self.assertRaises(ValueError):
+                _find_entrypoint(tpl_file, None)
+            with self.assertRaises(ValueError):
+                _copy_template_tree(tpl_file, base / "dest_file", Path("main.tex"), force=True)
+            with self.assertRaises(ValueError):
+                _tree_hash(tpl_file)
+
+            # 2. Directory symlink pointing outside template root
+            tpl_dir = base / "user_template_dir"
+            tpl_dir.mkdir()
+            (tpl_dir / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nDemo\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            (tpl_dir / "linked_dir").symlink_to(outside_dir)
+
+            proj_dir = base / "project_dir"
+            result_dir = run_import(tpl_dir, proj_dir, "--entrypoint", "main.tex")
+            self.assertNotEqual(result_dir.returncode, 0)
+            self.assertIn("symlink", result_dir.stdout)
+            self.assertFalse((proj_dir / "paper").exists())
+
+            # 3. Symlinked explicit --entrypoint (direct file symlink and via symlinked subdirectory)
+            tpl_entry = base / "user_template_entry"
+            tpl_entry.mkdir()
+            (tpl_entry / "main.tex").symlink_to(outside_dir / "external.tex")
+            proj_entry = base / "project_entry"
+            result_entry = run_import(tpl_entry, proj_entry, "--entrypoint", "main.tex")
+            self.assertNotEqual(result_entry.returncode, 0)
+            self.assertIn("symlink", result_entry.stdout)
+            with self.assertRaises(ValueError):
+                _find_entrypoint(tpl_entry, "main.tex")
+
+            tpl_subentry = base / "user_template_subentry"
+            tpl_subentry.mkdir()
+            (tpl_subentry / "sub").symlink_to(outside_dir)
+            with self.assertRaises(ValueError):
+                _find_entrypoint(tpl_subentry, "sub/external.tex")
+
+            # 4. Broken symlink and internal relative symlink
+            tpl_broken = base / "user_template_broken"
+            tpl_broken.mkdir()
+            (tpl_broken / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nDemo\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            (tpl_broken / "dangling.txt").symlink_to("missing.txt")
+            with self.assertRaises(ValueError):
+                _copy_template_tree(tpl_broken, base / "dest_broken", Path("main.tex"), force=True)
+
+            (tpl_broken / "dangling.txt").unlink()
+            (tpl_broken / "alias.tex").symlink_to("main.tex")
+            with self.assertRaises(ValueError):
+                _tree_hash(tpl_broken)
+
+            # 5. Legitimate .git directory internals are skipped without false failure
+            tpl_git = base / "user_template_git"
+            (tpl_git / ".git").mkdir(parents=True)
+            (tpl_git / ".git" / "internal_link").symlink_to(canary)
+            (tpl_git / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\nDemo\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            proj_git = base / "project_git"
+            result_git = run_import(tpl_git, proj_git)
+            self.assertEqual(result_git.returncode, 0, result_git.stdout + result_git.stderr)
+            self.assertTrue((proj_git / "paper" / "main.tex").is_file())
+            self.assertFalse((proj_git / "paper" / ".git").exists())
 
 
 if __name__ == "__main__":

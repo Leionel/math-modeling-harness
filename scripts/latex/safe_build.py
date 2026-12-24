@@ -33,46 +33,102 @@ SOURCE_EXTENSIONS = {
 }
 
 
+IGNORED_DIRECTORY_NAMES = frozenset({".git", "build"})
+HASH_IGNORED_DIRECTORY_NAMES = frozenset({".git"})
+
+
+def _ensure_safe_path(path: Path, root: Path, *, label: str = "source root") -> Path:
+    relative = path.relative_to(root)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"path escapes {label}: {path}")
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"symlink is not allowed in {label}: {relative.as_posix()}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"path escapes {label}: {relative.as_posix()}")
+    return relative
+
+
+def _iter_safe_entries(
+    root: Path,
+    *,
+    ignored_dirs: frozenset[str],
+    label: str = "source root",
+) -> list[tuple[Path, Path]]:
+    entries: list[tuple[Path, Path]] = []
+    stack = [root]
+    while stack:
+        directory = stack.pop()
+        for entry in sorted(directory.iterdir()):
+            relative = _ensure_safe_path(entry, root, label=label)
+            if entry.is_dir():
+                if entry.name in ignored_dirs:
+                    continue
+                entries.append((entry, relative))
+                stack.append(entry)
+            else:
+                entries.append((entry, relative))
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
 def tree_hash(root: Path) -> str:
     digest = hashlib.sha256()
-    for path in sorted(item for item in root.rglob("*") if item.is_file() and ".git" not in item.parts):
-        relative = path.relative_to(root).as_posix().encode("utf-8")
-        digest.update(len(relative).to_bytes(4, "big"))
-        digest.update(relative)
+    for path, relative in _iter_safe_entries(root, ignored_dirs=HASH_IGNORED_DIRECTORY_NAMES):
+        if not path.is_file():
+            continue
+        encoded = relative.as_posix().encode("utf-8")
+        digest.update(len(encoded).to_bytes(4, "big"))
+        digest.update(encoded)
         digest.update(bytes.fromhex(sha256_file(path)))
     return digest.hexdigest()
 
 
 def scan_sources(root: Path) -> list[str]:
-    errors = []
-    for path in root.rglob("*.tex"):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for token in BLOCKED_TOKENS:
-            if token.casefold() in text.casefold():
-                errors.append(f"blocked LaTeX token {token!r} in {path.relative_to(root).as_posix()}")
-        for match in PATH_COMMAND_RE.finditer(text):
-            for raw_target in match.group(1).split(","):
-                target = raw_target.strip()
-                if not target or target.startswith(("http://", "https://")):
+    errors: list[str] = []
+    stack = [root]
+    while stack:
+        directory = stack.pop()
+        for entry in sorted(directory.iterdir()):
+            try:
+                relative = _ensure_safe_path(entry, root, label="source root")
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if entry.is_dir():
+                if entry.name in IGNORED_DIRECTORY_NAMES:
                     continue
-                normalized = target.replace("\\", "/")
-                drive_like = len(normalized) >= 2 and normalized[1] == ":"
-                if normalized.startswith("/") or drive_like or ".." in Path(normalized).parts:
-                    errors.append(
-                        f"LaTeX path escapes source root in {path.relative_to(root).as_posix()}: {target}"
-                    )
+                stack.append(entry)
+                continue
+            if not entry.is_file() or entry.suffix.lower() != ".tex":
+                continue
+            text = entry.read_text(encoding="utf-8", errors="replace")
+            for token in BLOCKED_TOKENS:
+                if token.casefold() in text.casefold():
+                    errors.append(f"blocked LaTeX token {token!r} in {relative.as_posix()}")
+            for match in PATH_COMMAND_RE.finditer(text):
+                for raw_target in match.group(1).split(","):
+                    target = raw_target.strip()
+                    if not target or target.startswith(("http://", "https://")):
+                        continue
+                    normalized = target.replace("\\", "/")
+                    drive_like = len(normalized) >= 2 and normalized[1] == ":"
+                    if normalized.startswith("/") or drive_like or ".." in Path(normalized).parts:
+                        errors.append(
+                            f"LaTeX path escapes source root in {relative.as_posix()}: {target}"
+                        )
     return errors
 
 
 def copy_project(source: Path, destination: Path) -> None:
-    for path in source.rglob("*"):
-        relative = path.relative_to(source)
-        if ".git" in relative.parts or "build" in relative.parts:
-            continue
+    entries = _iter_safe_entries(source, ignored_dirs=IGNORED_DIRECTORY_NAMES)
+    for path, relative in entries:
         target = destination / relative
         if path.is_dir():
             target.mkdir(parents=True, exist_ok=True)
-        elif path.suffix.lower() in SOURCE_EXTENSIONS:
+        elif path.is_file() and path.suffix.lower() in SOURCE_EXTENSIONS:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
 
@@ -99,32 +155,44 @@ def main() -> int:
     errors: list[str] = []
     template_contract = None
     template_contract_path = None
+    entrypoint_safe = True
     try:
         source_root.relative_to(project_root)
     except ValueError:
         errors.append("source_root must stay inside project_root")
     if entrypoint.is_absolute() or ".." in entrypoint.parts or entrypoint.suffix.lower() != ".tex":
         errors.append("entrypoint must be a relative .tex path without parent traversal")
+        entrypoint_safe = False
+    else:
+        entrypoint_path = source_root / entrypoint
+        try:
+            _ensure_safe_path(entrypoint_path, source_root, label="source root")
+        except ValueError as exc:
+            errors.append(str(exc))
+            entrypoint_safe = False
+        else:
+            if not entrypoint_path.is_file():
+                errors.append(f"entrypoint does not exist: {entrypoint}")
+                entrypoint_safe = False
     if args.timeout_seconds <= 0:
         errors.append("timeout_seconds must be positive")
-    if not (source_root / entrypoint).is_file():
-        errors.append(f"entrypoint does not exist: {entrypoint}")
     errors.extend(scan_sources(source_root) if source_root.is_dir() else [])
     if args.template_contract:
-        template_contract_path = resolve_path(args.template_contract, project_root).resolve()
-        try:
-            template_contract, template_errors, template_warnings = validate_template_usage(
-                template_contract_path,
-                source_root,
-                entrypoint,
-                args.engine,
-                require_verified=args.integrity_mode in {"research", "submission"},
-            )
-            errors.extend(template_errors)
-            if template_warnings and args.integrity_mode in {"research", "submission"}:
-                errors.extend(template_warnings)
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            errors.append(f"cannot validate template contract: {exc}")
+        if entrypoint_safe:
+            template_contract_path = resolve_path(args.template_contract, project_root).resolve()
+            try:
+                template_contract, template_errors, template_warnings = validate_template_usage(
+                    template_contract_path,
+                    source_root,
+                    entrypoint,
+                    args.engine,
+                    require_verified=args.integrity_mode in {"research", "submission"},
+                )
+                errors.extend(template_errors)
+                if template_warnings and args.integrity_mode in {"research", "submission"}:
+                    errors.extend(template_warnings)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                errors.append(f"cannot validate template contract: {exc}")
     elif args.integrity_mode in {"research", "submission"}:
         errors.append("research/submission build requires --template-contract")
     if errors:
