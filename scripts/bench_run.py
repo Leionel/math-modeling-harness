@@ -96,7 +96,10 @@ def extract_harness_ref(repo_root: Path, ref: str, destination: Path) -> Path:
     checkout = destination / "checkout"
     checkout.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as bundle:
-        bundle.extractall(checkout)
+        if hasattr(tarfile, "data_filter"):
+            bundle.extractall(checkout, filter="data")
+        else:
+            bundle.extractall(checkout)
     return checkout
 
 

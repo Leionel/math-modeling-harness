@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,7 +118,11 @@ class BenchmarkTaskTest(unittest.TestCase):
         self.assertIn("timed out", report["stderr_tail"])
 
     def test_harness_ref_extracts_a_checkout_with_identity(self) -> None:
-        checkout = bench_run.extract_harness_ref(ROOT, "HEAD", self.dir / "ref")
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            checkout = bench_run.extract_harness_ref(ROOT, "HEAD", self.dir / "ref")
+        deprecation_warnings = [w for w in recorded if issubclass(w.category, DeprecationWarning)]
+        self.assertEqual(deprecation_warnings, [])
         self.assertTrue((checkout / "scripts" / "harness.py").is_file())
         self.assertTrue((checkout / "examples" / "end_to_end" / "run_demo.py").is_file())
         revision = bench_run.resolve_ref(ROOT, "HEAD")
