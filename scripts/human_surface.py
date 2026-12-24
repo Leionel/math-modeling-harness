@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping
 
-from _common import load_structured, rel_path, resolve_path, sha256_file, write_json_atomic
+from _common import iter_schema_errors, load_structured, rel_path, resolve_path, sha256_file, write_json_atomic
 from project_layout import resolve_control_path, resolve_manifest_path
 from ruleset import ruleset_fingerprint
 
@@ -676,10 +676,6 @@ def _validate_contract(
     label: str,
     schema_ref: str | None = None,
 ) -> None:
-    try:
-        import jsonschema
-    except ImportError as exc:  # pragma: no cover - requirements-dev installs jsonschema
-        raise RuntimeError("authoring compilation requires jsonschema; install requirements-dev.txt") from exc
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     if schema_ref is not None:
         definitions = schema.get("$defs")
@@ -690,8 +686,11 @@ def _validate_contract(
             "$defs": definitions,
             "$ref": schema_ref,
         }
-    validator = jsonschema.Draft202012Validator(schema)
-    errors = sorted(validator.iter_errors(dict(contract)), key=lambda error: list(error.absolute_path))
+    errors = iter_schema_errors(
+        dict(contract),
+        schema,
+        missing_dependency_message="authoring compilation requires jsonschema; install requirements-dev.txt",
+    )
     if errors:
         first = errors[0]
         location = ".".join(str(item) for item in first.absolute_path) or "root"

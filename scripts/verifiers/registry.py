@@ -20,7 +20,7 @@ for _directory in (SCRIPTS_DIR, SCRIPTS_DIR / "qa"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from _common import load_structured  # noqa: E402
+from _common import format_schema_errors, load_structured  # noqa: E402
 from gate_order import GATE_ORDER as _GATE_ORDER  # noqa: E402
 
 # The canonical input vocabulary. ``schemas/verifier.schema.json`` mirrors it,
@@ -92,7 +92,7 @@ def load_registry(
         if not isinstance(declaration, Mapping):
             errors.append(f"{label}: declaration must be an object")
             continue
-        errors.extend(f"{label}: {message}" for message in _schema_errors(dict(declaration), schema))
+        errors.extend(f"{label}: {message}" for message in format_schema_errors(dict(declaration), schema))
         verifier_id = declaration.get("verifier_id")
         if not isinstance(verifier_id, str):
             continue
@@ -117,17 +117,6 @@ def registry_for_gate(registry: Mapping[str, Mapping[str, Any]], gate: str) -> l
         for verifier_id, declaration in registry.items()
         if selected in declaration.get("gates", [])
     )
-
-
-def _schema_errors(instance: dict[str, Any], schema: Mapping[str, Any]) -> list[str]:
-    import jsonschema  # noqa: PLC0415 - already a Harness dependency
-
-    validator = jsonschema.Draft202012Validator(schema)
-    errors = sorted(validator.iter_errors(instance), key=lambda error: list(error.absolute_path))
-    return [
-        f"{'/'.join(str(part) for part in error.absolute_path) or '$'}: {error.message}"
-        for error in errors
-    ]
 
 
 def _entrypoint_errors(root: Path, declaration: Mapping[str, Any]) -> list[str]:

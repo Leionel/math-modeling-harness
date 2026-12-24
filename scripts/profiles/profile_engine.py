@@ -20,8 +20,14 @@ except ImportError:  # Optional dependency; JSON profiles and capability resolut
     yaml = None
 
 ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 PROFILES_DIR = ROOT / "competition_profiles"
 SCHEMA_PATH = ROOT / "schemas" / "competition_profile.schema.json"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import iter_schema_errors  # noqa: E402
 
 # WP1 keeps the legacy inheritance reader above for v1 seed compatibility, but
 # exposes the single v2 capability resolver from the focused capabilities
@@ -124,12 +130,9 @@ def validate_profile(profile_data: dict[str, Any], schema_path: Path | None = No
     s_path = schema_path or SCHEMA_PATH
     if not s_path.exists():
         return []
-    import jsonschema
     schema = json.loads(s_path.read_text(encoding="utf-8"))
-    validator_type = jsonschema.Draft202012Validator if "2020-12" in str(schema.get("$schema", "")) else jsonschema.Draft7Validator
-    validator = validator_type(schema)
     errors = []
-    for err in sorted(validator.iter_errors(profile_data), key=lambda e: e.path):
+    for err in iter_schema_errors(profile_data, schema, draft="auto", sort_by="path"):
         loc = ".".join(str(p) for p in err.path) or "root"
         errors.append(f"[{loc}] {err.message}")
     return errors
