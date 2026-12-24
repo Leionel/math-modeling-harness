@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,60 +22,30 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import rel_path, resolve_path, sha256_file, write_json  # noqa: E402
+from latex._common import (  # noqa: E402
+    SOURCE_EXTENSIONS,
+    copy_new,
+    ensure_safe_path,
+    iter_safe_entries,
+    latex_escape,
+    tree_hash,
+    write_new,
+)
 
 
 DOCUMENT_CLASS_RE = re.compile(r"\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
 BEGIN_DOCUMENT_RE = re.compile(r"\\begin\s*\{document\}")
 END_DOCUMENT_RE = re.compile(r"\\end\s*\{document\}")
-IGNORED_DIRECTORY_NAMES = {".git", "build", "_build", "__pycache__"}
+IGNORED_DIRECTORY_NAMES = frozenset({".git", "build", "_build", "__pycache__"})
 IGNORED_FILE_SUFFIXES = {".aux", ".bbl", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz", ".toc"}
-TEMPLATE_SOURCE_EXTENSIONS = {
-    ".tex", ".bib", ".cls", ".sty", ".bst", ".bbx", ".cbx", ".lbx", ".cfg", ".def", ".fd",
-    ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".tikz", ".pgf", ".pgfplots",
-    ".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2",
-    ".csv", ".tsv", ".dat", ".txt", ".json", ".yaml", ".yml", ".xml",
-    ".py", ".m", ".r", ".jl", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".lua",
-}
-
-
-def latex_escape(value: str) -> str:
-    replacements = {
-        "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
-        "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
-    }
-    return "".join(replacements.get(character, character) for character in value)
 
 
 def _relative_source_path(path: Path, root: Path) -> Path:
-    relative = path.relative_to(root)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"template path escapes root: {path}")
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"symlink is not allowed in template root: {relative.as_posix()}")
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"template path escapes root: {relative.as_posix()}")
-    return relative
+    return ensure_safe_path(path, root, label="template root")
 
 
 def _iter_template_entries(template_root: Path) -> list[tuple[Path, Path]]:
-    entries: list[tuple[Path, Path]] = []
-    stack = [template_root]
-    while stack:
-        directory = stack.pop()
-        for entry in sorted(directory.iterdir()):
-            relative = _relative_source_path(entry, template_root)
-            if entry.is_dir():
-                if entry.name in IGNORED_DIRECTORY_NAMES:
-                    continue
-                entries.append((entry, relative))
-                stack.append(entry)
-            else:
-                entries.append((entry, relative))
-    entries.sort(key=lambda item: item[0])
-    return entries
+    return iter_safe_entries(template_root, ignored_dirs=IGNORED_DIRECTORY_NAMES, label="template root")
 
 
 def _is_usable_source(path: Path, relative: Path) -> bool:
@@ -85,7 +54,7 @@ def _is_usable_source(path: Path, relative: Path) -> bool:
     lower_name = path.name.casefold()
     if any(lower_name.endswith(suffix) for suffix in IGNORED_FILE_SUFFIXES):
         return False
-    return path.suffix.casefold() in TEMPLATE_SOURCE_EXTENSIONS
+    return path.suffix.casefold() in SOURCE_EXTENSIONS
 
 
 def _find_entrypoint(template_root: Path, explicit: str | None) -> Path:
@@ -219,13 +188,6 @@ def _body_tex(family: str) -> str:
     return "\\input{sections/body.tex}\n"
 
 
-def _write_new(path: Path, content: str, *, force: bool) -> None:
-    if path.exists() and not force:
-        raise FileExistsError(f"refusing to overwrite existing file: {path}; pass --force")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-
-
 def _copy_template_tree(template_root: Path, destination: Path, entrypoint_relative: Path, *, force: bool) -> tuple[dict[str, str], list[str]]:
     entries = _iter_template_entries(template_root)
     asset_hashes: dict[str, str] = {}
@@ -235,31 +197,11 @@ def _copy_template_tree(template_root: Path, destination: Path, entrypoint_relat
             continue
         if not _is_usable_source(path, relative):
             continue
-        target = destination / relative
-        if target.exists() and not force:
-            raise FileExistsError(f"refusing to overwrite existing file: {target}; pass --force")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
+        copy_new(path, destination / relative, force=force)
         copied.append(relative.as_posix())
         if relative != entrypoint_relative:
             asset_hashes[relative.as_posix()] = sha256_file(path)
     return asset_hashes, copied
-
-
-def _tree_hash(root: Path) -> str:
-    import hashlib
-
-    digest = hashlib.sha256()
-    for path, relative in _iter_template_entries(root):
-        if not path.is_file():
-            continue
-        if not _is_usable_source(path, relative):
-            continue
-        encoded = relative.as_posix().encode("utf-8")
-        digest.update(len(encoded).to_bytes(4, "big"))
-        digest.update(encoded)
-        digest.update(bytes.fromhex(sha256_file(path)))
-    return digest.hexdigest()
 
 
 def main() -> int:
@@ -316,13 +258,13 @@ def main() -> int:
 
         asset_hashes, copied_files = _copy_template_tree(template_root, destination, entrypoint_relative, force=args.force)
         destination.mkdir(parents=True, exist_ok=True)
-        _write_new(destination / entrypoint_relative, adapted_text, force=True)
-        _write_new(destination / "harness" / "metadata.tex", _metadata_tex(args), force=args.force)
-        _write_new(destination / "harness" / "body.tex", _body_tex(args.family), force=args.force)
-        _write_new(destination / "sections" / "abstract.tex", "% Generated only from the writer package.\n", force=args.force)
-        _write_new(destination / "sections" / "body.tex", "% Generated only from the writer package.\n", force=args.force)
+        write_new(destination / entrypoint_relative, adapted_text, force=True)
+        write_new(destination / "harness" / "metadata.tex", _metadata_tex(args), force=args.force)
+        write_new(destination / "harness" / "body.tex", _body_tex(args.family), force=args.force)
+        write_new(destination / "sections" / "abstract.tex", "% Generated only from the writer package.\n", force=args.force)
+        write_new(destination / "sections" / "body.tex", "% Generated only from the writer package.\n", force=args.force)
         if args.family == "mcm_icm":
-            _write_new(
+            write_new(
                 destination / "sections" / "ai_report.tex",
                 "\\section*{Report on Use of AI}\n% Populate from the run manifest and current contest policy.\n",
                 force=args.force,
@@ -354,7 +296,12 @@ def main() -> int:
             },
             "template_snapshot": {
                 "source_file_count": len(copied_files),
-                "source_tree_sha256": _tree_hash(template_root),
+                "source_tree_sha256": tree_hash(
+                    template_root,
+                    include=_is_usable_source,
+                    ignored_dirs=IGNORED_DIRECTORY_NAMES,
+                    label="template root",
+                ),
                 "asset_hashes": asset_hashes,
             },
         }

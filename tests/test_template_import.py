@@ -15,12 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from latex.import_user_template import (
+    IGNORED_DIRECTORY_NAMES,
     _adapt_preamble,
     _body_tex,
     _copy_template_tree,
     _find_entrypoint,
+    _is_usable_source,
     _replace_document_body,
-    _tree_hash,
+    tree_hash,
 )
 from latex.safe_build import copy_project
 from latex.template_usage import validate_template_usage
@@ -166,7 +168,7 @@ class TemplateImportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _copy_template_tree(tpl_file, base / "dest_file", Path("main.tex"), force=True)
             with self.assertRaises(ValueError):
-                _tree_hash(tpl_file)
+                tree_hash(tpl_file, include=_is_usable_source, ignored_dirs=IGNORED_DIRECTORY_NAMES, label="template root")
 
             # 2. Directory symlink pointing outside template root
             tpl_dir = base / "user_template_dir"
@@ -214,7 +216,7 @@ class TemplateImportTest(unittest.TestCase):
             (tpl_broken / "dangling.txt").unlink()
             (tpl_broken / "alias.tex").symlink_to("main.tex")
             with self.assertRaises(ValueError):
-                _tree_hash(tpl_broken)
+                tree_hash(tpl_broken, include=_is_usable_source, ignored_dirs=IGNORED_DIRECTORY_NAMES, label="template root")
 
             # 5. Legitimate .git directory internals are skipped without false failure
             tpl_git = base / "user_template_git"

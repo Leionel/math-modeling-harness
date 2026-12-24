@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -19,71 +18,20 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import rel_path, resolve_path, sha256_file, write_json  # noqa: E402
+from latex._common import (  # noqa: E402
+    SOURCE_EXTENSIONS,
+    copy_new,
+    ensure_safe_path,
+    iter_safe_entries,
+    tree_hash,
+    write_new,
+)
 from latex.template_usage import validate_template_usage  # noqa: E402
 
 
 BLOCKED_TOKENS = (r"\write18", r"\immediate\write18", r"\input|", r"\openout18", r"\usepackage{shellesc}")
 PATH_COMMAND_RE = re.compile(r"\\(?:input|include|includegraphics|bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
-SOURCE_EXTENSIONS = {
-    ".tex", ".bib", ".cls", ".sty", ".bst", ".bbx", ".cbx", ".lbx", ".cfg", ".def", ".fd",
-    ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".tikz", ".pgf", ".pgfplots",
-    ".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2",
-    ".csv", ".tsv", ".dat", ".json", ".yaml", ".yml", ".xml",
-    ".py", ".m", ".r", ".jl", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".lua", ".txt",
-}
-
-
 IGNORED_DIRECTORY_NAMES = frozenset({".git", "build"})
-HASH_IGNORED_DIRECTORY_NAMES = frozenset({".git"})
-
-
-def _ensure_safe_path(path: Path, root: Path, *, label: str = "source root") -> Path:
-    relative = path.relative_to(root)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"path escapes {label}: {path}")
-    current = root
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"symlink is not allowed in {label}: {relative.as_posix()}")
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"path escapes {label}: {relative.as_posix()}")
-    return relative
-
-
-def _iter_safe_entries(
-    root: Path,
-    *,
-    ignored_dirs: frozenset[str],
-    label: str = "source root",
-) -> list[tuple[Path, Path]]:
-    entries: list[tuple[Path, Path]] = []
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        for entry in sorted(directory.iterdir()):
-            relative = _ensure_safe_path(entry, root, label=label)
-            if entry.is_dir():
-                if entry.name in ignored_dirs:
-                    continue
-                entries.append((entry, relative))
-                stack.append(entry)
-            else:
-                entries.append((entry, relative))
-    entries.sort(key=lambda item: item[0])
-    return entries
-
-
-def tree_hash(root: Path) -> str:
-    digest = hashlib.sha256()
-    for path, relative in _iter_safe_entries(root, ignored_dirs=HASH_IGNORED_DIRECTORY_NAMES):
-        if not path.is_file():
-            continue
-        encoded = relative.as_posix().encode("utf-8")
-        digest.update(len(encoded).to_bytes(4, "big"))
-        digest.update(encoded)
-        digest.update(bytes.fromhex(sha256_file(path)))
-    return digest.hexdigest()
 
 
 def scan_sources(root: Path) -> list[str]:
@@ -93,7 +41,7 @@ def scan_sources(root: Path) -> list[str]:
         directory = stack.pop()
         for entry in sorted(directory.iterdir()):
             try:
-                relative = _ensure_safe_path(entry, root, label="source root")
+                relative = ensure_safe_path(entry, root, label="source root")
             except ValueError as exc:
                 errors.append(str(exc))
                 continue
@@ -123,7 +71,7 @@ def scan_sources(root: Path) -> list[str]:
 
 
 def copy_project(source: Path, destination: Path) -> None:
-    entries = _iter_safe_entries(source, ignored_dirs=IGNORED_DIRECTORY_NAMES)
+    entries = iter_safe_entries(source, ignored_dirs=IGNORED_DIRECTORY_NAMES, label="source root")
     for path, relative in entries:
         target = destination / relative
         if path.is_dir():
@@ -166,7 +114,7 @@ def main() -> int:
     else:
         entrypoint_path = source_root / entrypoint
         try:
-            _ensure_safe_path(entrypoint_path, source_root, label="source root")
+            ensure_safe_path(entrypoint_path, source_root, label="source root")
         except ValueError as exc:
             errors.append(str(exc))
             entrypoint_safe = False
@@ -233,29 +181,16 @@ def main() -> int:
             run_stderr += f"\nLaTeX build exceeded timeout of {args.timeout_seconds} seconds."
         log_path = isolated / entrypoint.with_suffix(".log")
         pdf_path = isolated / entrypoint.with_suffix(".pdf")
+        copied_log = receipt_path.with_suffix(".log")
         if log_path.is_file():
-            receipt_path.parent.mkdir(parents=True, exist_ok=True)
-            copied_log = receipt_path.with_suffix(".log")
-            if copied_log.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {copied_log}; pass --force")
-            shutil.copy2(log_path, copied_log)
-            log_ref = {"path": rel_path(copied_log, project_root)}
-            if args.integrity_mode == "submission":
-                log_ref["sha256"] = sha256_file(copied_log)
+            copy_new(log_path, copied_log, force=args.force)
         else:
-            receipt_path.parent.mkdir(parents=True, exist_ok=True)
-            copied_log = receipt_path.with_suffix(".log")
-            if copied_log.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {copied_log}; pass --force")
-            copied_log.write_text(run_stdout + "\n--- STDERR ---\n" + run_stderr, encoding="utf-8")
-            log_ref = {"path": rel_path(copied_log, project_root)}
-            if args.integrity_mode == "submission":
-                log_ref["sha256"] = sha256_file(copied_log)
+            write_new(copied_log, run_stdout + "\n--- STDERR ---\n" + run_stderr, force=args.force)
+        log_ref = {"path": rel_path(copied_log, project_root)}
+        if args.integrity_mode == "submission":
+            log_ref["sha256"] = sha256_file(copied_log)
         if result.returncode == 0 and pdf_path.is_file():
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            if output_path.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {output_path}; pass --force")
-            shutil.copy2(pdf_path, output_path)
+            copy_new(pdf_path, output_path, force=args.force)
             output_ref = {"path": rel_path(output_path, project_root)}
             if args.integrity_mode == "submission":
                 output_ref["sha256"] = sha256_file(output_path)
