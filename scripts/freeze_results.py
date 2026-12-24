@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import MutableMapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common import load_structured, rel_path, resolve_path, sha256_file, sha256_json, write_json  # noqa: E402
+from _common import FileDigestCache, load_structured, rel_path, resolve_path, sha256_file, sha256_json, write_json  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from validation.obligations import (  # noqa: E402
     declared_obligations,
@@ -115,10 +116,17 @@ def inspect_validation_reports(
     root: Path,
     model_contract: dict[str, Any],
     model_contract_path: Path,
+    digest_cache: FileDigestCache | MutableMapping[Path, str] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, Any]], str]:
     required = set(declared_obligations(model_contract))
     snapshots: list[dict[str, str]] = []
     verdicts: dict[str, dict[str, Any]] = {}
+    cache: FileDigestCache | MutableMapping[Path, str] = (
+        digest_cache if digest_cache is not None else FileDigestCache()
+    )
+    model_contract_ref = (
+        file_ref(model_contract_path, root, digest_cache=cache) if raw_paths else None
+    )
     for raw_path in raw_paths:
         path = resolve_path(raw_path, root).resolve()
         if not path.is_file():
@@ -132,21 +140,22 @@ def inspect_validation_reports(
         measurements_path = resolve_path(measurement_ref["path"], root).resolve()
         if not measurements_path.is_file():
             raise ValueError(f"measurement snapshot does not exist: {measurement_ref['path']}")
-        actual_measurement_ref = file_ref(measurements_path, root)
+        actual_measurement_ref = file_ref(measurements_path, root, digest_cache=cache)
         if measurement_ref != actual_measurement_ref:
             raise ValueError(f"validation report measurement_snapshot does not match current file: {raw_path}")
         measurements = load_structured(measurements_path)
         if not isinstance(measurements, dict):
             raise ValueError(f"measurement snapshot must be an object: {measurement_ref['path']}")
+        assert model_contract_ref is not None
         expected = verify_validation_report(
             report,
             model_contract,
             measurements,
-            file_ref(model_contract_path, root),
+            model_contract_ref,
             actual_measurement_ref,
         )
         rows = expected["obligations"]
-        report_ref = {"path": rel_path(path, root), "sha256": sha256_file(path)}
+        report_ref = {"path": rel_path(path, root), "sha256": sha256_file(path, cache=cache)}
         snapshots.append(report_ref)
         for index, row in enumerate(rows):
             obligation_id = row.get("obligation_id")
@@ -191,6 +200,7 @@ def _verify_v2_receipt(
     selected_receipt_id: str | None,
     mode: str,
     require_io_hash: bool | None = None,
+    digest_cache: FileDigestCache | MutableMapping[Path, str] | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     receipt = load_structured(receipt_path)
     if not isinstance(receipt, dict) or receipt.get("schema_version") != "2.0":
@@ -238,7 +248,7 @@ def _verify_v2_receipt(
                 if not isinstance(expected, str):
                     raise ValueError(f"selected receipt {field}[{index_value}] is missing its SHA-256 binding")
                 path = resolve_path(ref["path"], root).resolve()
-                if not path.is_file() or sha256_file(path) != expected:
+                if not path.is_file() or sha256_file(path, cache=digest_cache) != expected:
                     raise ValueError(f"selected receipt {field}[{index_value}] SHA-256 drift: {ref['path']}")
     block = {
         "path": rel_path(receipt_path, root),
@@ -287,10 +297,12 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
         raise ValueError(f"unsupported integrity mode: {mode}")
     if not receipt_path.is_file():
         raise ValueError(f"command receipt does not exist: {receipt_path}")
+    digest_cache = FileDigestCache()
     receipt, receipt_id, receipt_block = _verify_v2_receipt(
         receipt_path, root=root, run_id=args.run_id, index=index,
         selected_receipt_id=args.selected_receipt, mode=mode,
         require_io_hash=require_io_hash,
+        digest_cache=digest_cache,
     )
 
     source = resolve_path(args.source, root).resolve()
@@ -346,11 +358,11 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
             path = resolve_path(raw_path, root).resolve()
             if not path.is_file():
                 raise ValueError(f"artifact does not exist: {path}")
-            result.append({"path": rel_path(path, root), "sha256": sha256_file(path)})
+            result.append({"path": rel_path(path, root), "sha256": sha256_file(path, cache=digest_cache)})
         return result
 
     validation_snapshot, validation_obligations, overall_verdict = inspect_validation_reports(
-        args.validation, root, model_contract, model_contract_path
+        args.validation, root, model_contract, model_contract_path, digest_cache=digest_cache
     )
     claimable = overall_verdict == "PASS"
     results = [normalize_result(row, source, root, index, claimable=claimable, validation_verdict=overall_verdict)
@@ -361,8 +373,8 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
     frozen: dict[str, Any] = {
         "schema_version": "1.2", "run_id": args.run_id, "status": "frozen",
         "frozen_at": datetime.now(timezone.utc).isoformat(),
-        "model_contract_snapshot": {"path": rel_path(model_contract_path, root), "sha256": sha256_file(model_contract_path)},
-        "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source)},
+        "model_contract_snapshot": {"path": rel_path(model_contract_path, root), "sha256": sha256_file(model_contract_path, cache=digest_cache)},
+        "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source, cache=digest_cache)},
         "input_snapshot": refs(args.input), "code_snapshot": refs(args.code),
         "validation_snapshot": validation_snapshot, "validation_obligations": validation_obligations,
         "validation_verdict": overall_verdict, "claimable": claimable,
@@ -370,6 +382,7 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
         "results_sha256": sha256_json(results), "results": results, "command_receipt": receipt_block,
     }
     write_json(output, frozen, overwrite=args.force)
+    digest_cache.invalidate(output)
     print(json.dumps({"status": "frozen", "output": rel_path(output, root), "results": len(results),
                       "validation_verdict": overall_verdict, "claimable": claimable,
                       "selected_receipt_id": receipt_id, "warning": "v2 freeze evidence is bound to the selected receipt; free-text command is not authoritative"}, ensure_ascii=False))
@@ -451,13 +464,15 @@ def main() -> int:
         if not isinstance(rows, list) or not rows:
             raise ValueError("source must be a non-empty list or an object with a non-empty results list")
 
+        digest_cache = FileDigestCache()
+
         def refs(raw_paths: list[str]) -> list[dict[str, str]]:
             output_refs: list[dict[str, str]] = []
             for raw_path in raw_paths:
                 path = resolve_path(raw_path, root).resolve()
                 if not path.is_file():
                     raise ValueError(f"artifact does not exist: {path}")
-                output_refs.append({"path": rel_path(path, root), "sha256": sha256_file(path)})
+                output_refs.append({"path": rel_path(path, root), "sha256": sha256_file(path, cache=digest_cache)})
             return output_refs
 
         command_receipt_block = None
@@ -489,7 +504,7 @@ def main() -> int:
             }
 
         validation_snapshot, validation_obligations, overall_verdict = inspect_validation_reports(
-            args.validation, root, model_contract, model_contract_path
+            args.validation, root, model_contract, model_contract_path, digest_cache=digest_cache
         )
         claimable = overall_verdict == "PASS"
         results = [
@@ -513,9 +528,9 @@ def main() -> int:
             "frozen_at": datetime.now(timezone.utc).isoformat(),
             "model_contract_snapshot": {
                 "path": rel_path(model_contract_path, root),
-                "sha256": sha256_file(model_contract_path),
+                "sha256": sha256_file(model_contract_path, cache=digest_cache),
             },
-            "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source)},
+            "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source, cache=digest_cache)},
             "input_snapshot": refs(args.input),
             "code_snapshot": refs(args.code),
             "validation_snapshot": validation_snapshot,
@@ -530,6 +545,7 @@ def main() -> int:
         if command_receipt_block is not None:
             frozen["command_receipt"] = command_receipt_block
         write_json(output, frozen, overwrite=args.force)
+        digest_cache.invalidate(output)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

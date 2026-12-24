@@ -14,7 +14,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import FileDigestCache, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
 from qa.presentation_semantics import (  # noqa: E402
     evaluate_figure_semantics,
     evaluate_required_answer_coverage,
@@ -235,6 +235,7 @@ def main() -> int:
     registry_path = resolve_path(args.evidence_registry, root).resolve()
     errors: list[str] = []
     warnings: list[str] = []
+    digest_cache = FileDigestCache()
     model_contract: dict[str, Any] = {}
     required_answer_details: dict[str, Any] = {}
     terminology_details: dict[str, Any] = {}
@@ -349,7 +350,7 @@ def main() -> int:
             artifact_file = resolve_path(artifact_path, root).resolve()
             if not artifact_file.is_file():
                 errors.append(f"evidence {evidence_id} artifact does not exist: {artifact_path}")
-            elif artifact.get("sha256") != sha256_file(artifact_file):
+            elif artifact.get("sha256") != sha256_file(artifact_file, cache=digest_cache):
                 errors.append(f"evidence {evidence_id} artifact hash drift: {artifact_path}")
 
     matching_frozen_snapshot = False
@@ -357,7 +358,7 @@ def main() -> int:
         if not isinstance(snapshot, dict) or snapshot.get("kind") != "frozen_results":
             continue
         snapshot_path = resolve_path(str(snapshot.get("path", "")), root).resolve()
-        if snapshot_path == frozen_path and snapshot.get("sha256") == sha256_file(frozen_path):
+        if snapshot_path == frozen_path and snapshot.get("sha256") == sha256_file(frozen_path, cache=digest_cache):
             matching_frozen_snapshot = True
     if not matching_frozen_snapshot:
         errors.append("evidence_registry has no current snapshot of the supplied frozen_results file")
@@ -466,7 +467,7 @@ def main() -> int:
             frozen_ref = derived_doc.get("frozen_results")
             if not isinstance(frozen_ref, dict) or frozen_ref.get("path") != rel_path(frozen_path, root):
                 errors.append("derived_results were not computed from the supplied frozen_results file")
-            elif frozen_ref.get("sha256") is not None and frozen_ref.get("sha256") != sha256_file(frozen_path):
+            elif frozen_ref.get("sha256") is not None and frozen_ref.get("sha256") != sha256_file(frozen_path, cache=digest_cache):
                 errors.append("derived_results were not computed from the supplied frozen_results file: sha256 drift")
             for row in derived_doc.get("derived", []):
                 if not isinstance(row, dict) or not isinstance(row.get("derived_result_id"), str):
@@ -881,7 +882,7 @@ def main() -> int:
                 if resolved is None:
                     warnings.append(f"included image {image_path} could not be resolved on disk for digest verification")
                     continue
-                actual_digest = sha256_file(resolved)
+                actual_digest = sha256_file(resolved, cache=digest_cache)
                 expected_digests = {cand_digest for _, cand_digest in matching_digests}
                 if len(expected_digests) > 1:
                     errors.append(
