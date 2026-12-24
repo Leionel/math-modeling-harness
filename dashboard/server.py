@@ -28,10 +28,17 @@ from pathlib import Path
 from typing import Any
 
 DASHBOARD_DIR = Path(__file__).resolve().parent
-REPO_ROOT = DASHBOARD_DIR.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+try:
+    import mcp_server
+except ImportError:
+    try:
+        from scripts import mcp_server
+    except ImportError:
+        _scripts_dir = DASHBOARD_DIR.parent / "scripts"
+        if str(_scripts_dir) not in sys.path:
+            sys.path.insert(0, str(_scripts_dir))
+        import mcp_server  # noqa: E402
 
-import mcp_server  # noqa: E402
 from project_layout import resolve_control_path  # noqa: E402
 from workflow_sources import source_catalog, read_source  # noqa: E402
 from views.question_assets import figure_catalog, PREVIEW_TYPES  # noqa: E402

@@ -1548,7 +1548,91 @@ def build_parser() -> argparse.ArgumentParser:
     )
     agents_check.add_argument("--json", action="store_true", help="machine-readable output")
     agents_check.set_defaults(handler=_agents)
+
+    mcp = sub.add_parser("mcp", help="run the MCP stdio server or print client configuration snippets")
+    mcp_sub = mcp.add_subparsers(dest="mcp_action", required=True)
+    mcp_serve = mcp_sub.add_parser("serve", help="serve the fail-closed JSON-RPC 2.0 MCP facade over stdio")
+    mcp_serve.add_argument(
+        "--allowed-root",
+        action="append",
+        default=[],
+        help="allow project_root paths under this directory (repeatable; merged with MATH_HARNESS_ALLOWED_ROOTS)",
+    )
+    mcp_serve.add_argument(
+        "--agent-role",
+        help="enforce one agent contract's capability policy; an unknown role refuses to start",
+    )
+    mcp_serve.set_defaults(handler=_mcp)
+
+    mcp_config = mcp_sub.add_parser(
+        "config",
+        help="print (or optionally write) a ready-to-use MCP client config for Claude Code, Cursor, or Codex",
+    )
+    mcp_config.add_argument("--client", required=True, choices=("claude", "cursor", "codex"), help="target MCP client")
+    _add_common(mcp_config)
+    mcp_config.add_argument("--agent-role", help="optional agent role policy to embed in the server args")
+    mcp_config.add_argument(
+        "--write",
+        action="store_true",
+        help="write or merge the math_harness entry into the target client config file without overwriting unrelated entries",
+    )
+    mcp_config.add_argument("--output", help="custom target path when used with --write")
+    mcp_config.set_defaults(handler=_mcp)
+
+    dashboard = sub.add_parser("dashboard", help="launch the read-only observability console or emit one snapshot")
+    _add_common(dashboard, machine=False)
+    dashboard.add_argument("--port", type=int, default=8765, help="HTTP port to bind (default: 8765)")
+    dashboard.add_argument("--host", default="127.0.0.1", help="HTTP host to bind (default: 127.0.0.1)")
+    dashboard.add_argument("--snapshot", action="store_true", help="print one recomputed JSON snapshot and exit")
+    dashboard.set_defaults(handler=_dashboard)
     return parser
+
+
+def _mcp(args: argparse.Namespace) -> int:
+    if args.mcp_action == "serve":
+        import mcp_server  # noqa: PLC0415
+
+        argv: list[str] = []
+        for root in args.allowed_root:
+            argv.extend(["--allowed-root", root])
+        if args.agent_role:
+            argv.extend(["--agent-role", args.agent_role])
+        return mcp_server.main(argv)
+
+    from mcp_config import render_client_config, write_client_config  # noqa: PLC0415
+
+    output_path = Path(args.output) if args.output else None
+    rendered = render_client_config(
+        args.client,
+        _project(args),
+        agent_role=args.agent_role,
+        output_path=output_path,
+    )
+    if args.write:
+        rendered = write_client_config(rendered)
+    result = {"ok": True, **rendered}
+    if args.json:
+        _emit(result, machine=True)
+    else:
+        sys.stdout.write(rendered["snippet"])
+        if args.write:
+            sys.stderr.write(f"wrote MCP config: {rendered['config_path']}\n")
+    return 0
+
+
+def _dashboard(args: argparse.Namespace) -> int:
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from dashboard import server as dashboard_server  # noqa: PLC0415
+
+    argv = [
+        "--project", str(_project(args)),
+        "--port", str(args.port),
+        "--host", str(args.host),
+    ]
+    if args.snapshot:
+        argv.append("--snapshot")
+    return dashboard_server.main(argv)
 
 
 def _agents(args: argparse.Namespace) -> int:

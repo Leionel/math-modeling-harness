@@ -29,7 +29,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 if __package__:
     from .redaction import redact_text
@@ -68,16 +68,31 @@ class ToolCallError(Exception):
     """A tool call cannot be executed; the reason is reported to the caller."""
 
 
-def allowed_roots(env: Mapping[str, str] | None = None) -> list[Path]:
+def allowed_roots(
+    env: Mapping[str, str] | None = None,
+    extra_roots: Sequence[str | os.PathLike[str]] | None = None,
+) -> list[Path]:
     """Canonicalize the configured allowlist; an empty configuration denies all."""
 
     source = os.environ if env is None else env
     raw = source.get(ALLOWED_ROOTS_ENV, "")
     roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(item: str | os.PathLike[str]) -> None:
+        candidate = os.fspath(item).strip()
+        if not candidate:
+            return
+        resolved = Path(candidate).expanduser().resolve()
+        key = os.path.normcase(str(resolved))
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+
     for item in raw.split(os.pathsep):
-        candidate = item.strip()
-        if candidate:
-            roots.append(Path(candidate).expanduser().resolve())
+        _add(item)
+    for item in extra_roots or ():
+        _add(item)
     return roots
 
 
@@ -89,18 +104,22 @@ def is_within(child: Path, ancestor: Path) -> bool:
     return child_text == ancestor_text or child_text.startswith(ancestor_text.rstrip(os.sep) + os.sep)
 
 
-def ensure_allowed(project_root: Any, env: Mapping[str, str] | None = None) -> Path:
+def ensure_allowed(
+    project_root: Any,
+    env: Mapping[str, str] | None = None,
+    extra_roots: Sequence[str | os.PathLike[str]] | None = None,
+) -> Path:
     """Return the canonical project root or raise :class:`ToolCallError`."""
 
     raw = os.fspath(project_root) if isinstance(project_root, (str, os.PathLike)) else ""
     if not isinstance(raw, str) or not raw.strip():
         raise ToolCallError("project_root must be a non-empty string path")
     canonical = Path(raw).expanduser().resolve()
-    roots = allowed_roots(env)
+    roots = allowed_roots(env, extra_roots=extra_roots)
     if not roots:
         raise ToolCallError(
-            f"rejected: {ALLOWED_ROOTS_ENV} is unset or empty, so every project_root is denied "
-            "(fail-closed whitelist); configure it in the MCP row's env before use"
+            f"rejected: neither --allowed-root nor {ALLOWED_ROOTS_ENV} is configured, so every project_root is denied "
+            "(fail-closed whitelist); pass --allowed-root or set it in the MCP row's env before use"
         )
     for root in roots:
         if is_within(canonical, root):
@@ -350,6 +369,7 @@ def call_tool(
     arguments: Any,
     env: Mapping[str, str] | None = None,
     role: str | None = None,
+    extra_roots: Sequence[str | os.PathLike[str]] | None = None,
 ) -> dict[str, Any]:
     """Execute one tools/call and return its MCP result envelope."""
 
@@ -370,7 +390,7 @@ def call_tool(
         arguments = {}
     if not isinstance(arguments, Mapping):
         raise ToolCallError("params.arguments must be an object")
-    project_root = ensure_allowed(arguments.get("project_root"), env)
+    project_root = ensure_allowed(arguments.get("project_root"), env, extra_roots=extra_roots)
     if name in mcp_tools.COMPUTED_TOOLS:
         ctx = {**MODULE_CTX, "env": dict(os.environ if env is None else env)}
         payload = mcp_tools.COMPUTED_TOOLS[name]["handler"](project_root, arguments, ctx)
@@ -389,10 +409,17 @@ def call_tool(
 class StdioSession:
     """One stdio MCP session; each DSH preset row spawns its own instance."""
 
-    def __init__(self, reader: Any, writer: Any, env: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        reader: Any,
+        writer: Any,
+        env: Mapping[str, str] | None = None,
+        extra_roots: Sequence[str | os.PathLike[str]] | None = None,
+    ) -> None:
         self._reader = reader
         self._writer = writer
         self._env = env
+        self._extra_roots = tuple(extra_roots) if extra_roots else None
 
     def serve(self) -> None:
         for raw_line in iter(self._reader.readline, b""):
@@ -444,7 +471,7 @@ class StdioSession:
         if not isinstance(params, Mapping):
             return self._error_envelope("params must be an object")
         try:
-            return call_tool(params.get("name"), params.get("arguments"), self._env)
+            return call_tool(params.get("name"), params.get("arguments"), self._env, extra_roots=self._extra_roots)
         except ToolCallError as exc:
             return self._error_envelope(str(exc))
 
@@ -463,13 +490,19 @@ class StdioSession:
         self._writer.flush()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--allowed-root",
+        action="append",
+        default=[],
+        help="allow project_root paths under this directory (repeatable; merged with MATH_HARNESS_ALLOWED_ROOTS)",
+    )
     parser.add_argument(
         "--agent-role",
         help="enforce one agent contract's capability policy; an unknown role refuses to start",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.agent_role:
         try:
             allowed = policy_allowed_tools(args.agent_role)
@@ -483,7 +516,7 @@ def main() -> int:
         )
     else:
         sys.stderr.write(f"{SERVER_NAME} {SERVER_VERSION}: serving harness facade on stdio\n")
-    StdioSession(sys.stdin.buffer, sys.stdout.buffer).serve()
+    StdioSession(sys.stdin.buffer, sys.stdout.buffer, extra_roots=args.allowed_root).serve()
     return 0
 
 

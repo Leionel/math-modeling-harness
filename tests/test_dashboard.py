@@ -196,6 +196,24 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_harness_dashboard_subcommand_snapshot_and_allowlist(self) -> None:
+        snap = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "harness.py"), "dashboard", "--project", str(self.project), "--snapshot"],
+            text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        )
+        self.assertEqual(snap.returncode, 0, snap.stdout + snap.stderr)
+        payload = json.loads(snap.stdout)
+        self.assertTrue(payload["read_only"])
+        self.assertEqual(payload["project_root"], str(self.project.resolve()))
+
+        refused = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "harness.py"), "dashboard", "--project", str(self.project), "--port", "0"],
+            text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+            env={**os.environ, "DASHBOARD_ALLOWED_ROOTS": str(Path(self.temp.name) / "elsewhere")},
+        )
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn("refusing to serve", refused.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

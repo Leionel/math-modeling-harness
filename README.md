@@ -22,10 +22,10 @@ MCP, and a human watches the identical read path in a console.
    Agent layer            Problem Analyst · Modeling · Experiment · Paper
    (reasoning)            Reviewer · Compliance        + Orchestrator
                              │                       │
-   MCP interface      scripts/mcp_server.py    (JSON-RPC/stdio)
+   MCP interface      harness mcp serve        (JSON-RPC/stdio)
    (one door)         13 read-only tools · 1 opt-in mutating tool
                              │                       │
-   Harness runtime    harness CLI — 32 commands, one project root
+   Harness runtime    harness CLI — 34 commands, one project root
                              │                       │
    Evidence layer     Gate Engine · Artifact DAG · Execution Receipts
    (deterministic)    Hash/Freshness · Evidence Registry · Validation
@@ -72,10 +72,9 @@ not the number of agents — it is that the deterministic layer bounds them:
 ### 60-second demo
 
 ```bash
-python -m pip install -r requirements-dev.txt
-python -m pip install --no-deps -e .
+python -m pip install -e ".[sci]"
 python examples/end_to_end/run_demo.py --out tmp/demo-run
-python dashboard/server.py --project tmp/demo-run --port 8765   # http://127.0.0.1:8765/
+harness dashboard --project tmp/demo-run --port 8765   # http://127.0.0.1:8765/
 ```
 
 The driver builds a real project, runs real processes, freezes a real result,
@@ -94,6 +93,37 @@ Harness's own exit code:
 ```
 
 <!-- DEMO_GIF: tmp/demo-run plus the probe table above; record when hosting. -->
+
+### Connect an MCP client (Claude Code, Cursor, Codex)
+
+Generate a ready-to-use client configuration snippet for any project root (read-only stdout by default; pass `--write` to merge into the project's client config file):
+
+```bash
+harness mcp config --client claude --project /path/to/project
+harness mcp config --client cursor --project /path/to/project
+harness mcp config --client codex  --project /path/to/project
+```
+
+**Claude Code** (`.mcp.json`) and **Cursor** (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "math_harness": {
+      "command": "harness",
+      "args": ["mcp", "serve", "--allowed-root", "/path/to/project"]
+    }
+  }
+}
+```
+
+**Codex** (`.codex/config.toml`):
+
+```toml
+[mcp_servers.math_harness]
+command = "harness"
+args = ["mcp", "serve", "--allowed-root", "/path/to/project"]
+```
 
 ### Evaluation
 
