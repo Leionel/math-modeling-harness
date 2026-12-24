@@ -385,7 +385,7 @@ def _normalize_internal(
             if frozen_value and frozen_value.get("run_id") and selected_run_ids and frozen_value["run_id"] not in selected_run_ids:
                 report["unresolved"].append(f"frozen_results.run_id={frozen_value['run_id']} does not match selected receipt run_ids={sorted(selected_run_ids)}")
                 report["manual_review_required"].append("select the receipt that produced the frozen result or create a new freeze")
-    for index, row in enumerate(manifest.get("artifacts", []) if isinstance(manifest.get("artifacts"), list) else []):
+    for row in (manifest.get("artifacts", []) if isinstance(manifest.get("artifacts"), list) else []):
         if isinstance(row, Mapping) and str(row.get("role", "")).startswith("extremum_certificate"):
             report["deprecated"].append(f"legacy artifact role {row.get('role')} remains read-compatible but has no v2 writer path")
         if isinstance(row, Mapping) and row.get("role") in {"frozen_results", "submission_manifest", "submission_receipt"} and isinstance(row.get("path"), str):

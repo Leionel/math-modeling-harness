@@ -636,9 +636,7 @@ def _resolve_compiled_output(root: Path, output: str | None, default_output: str
 
 def _read_contract_source(source: Path, *, root_key: str, source_label: str) -> dict[str, Any]:
     text = source.read_text(encoding="utf-8")
-    if source.suffix.lower() in {".yaml", ".yml"}:
-        payload = text
-    elif source.suffix.lower() == ".json":
+    if source.suffix.lower() in {".yaml", ".yml", ".json"}:
         payload = text
     else:
         heading = _MACHINE_SOURCE_HEADING.search(text)

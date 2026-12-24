@@ -5,10 +5,17 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import sys
 from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import sha256_file, sha256_json  # noqa: E402
 
 V2 = "2.0"
 ROLE_LIFECYCLE = {
@@ -22,24 +29,11 @@ ROLE_KIND = {
 }
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def sha256_json(value: Any) -> str:
-    payload = __import__("json").dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _artifact_id(role: str, path: str, digest: str | None = None) -> str:
+def artifact_id(role: str, path: str, digest: str | None = None) -> str:
     token = hashlib.sha256(f"{role}|{path}|{digest or 'identity'}".encode("utf-8")).hexdigest()[:20].upper()
     return f"ART-{token}"
 
@@ -111,7 +105,7 @@ def build_artifact_dag_v2(manifest: Mapping[str, Any], *, legacy_dag: Mapping[st
             grouped[key] = row
         elif old.get("sha256") and row.get("sha256") and old["sha256"] != row["sha256"]:
             conflicts.append(f"artifact role/path {key} has multiple canonical digests")
-    path_ids = {path: _artifact_id(role, path, row.get("sha256")) for (role, path), row in grouped.items()}
+    path_ids = {path: artifact_id(role, path, row.get("sha256")) for (role, path), row in grouped.items()}
     dependency_paths: dict[str, set[str]] = {}
     if isinstance(legacy_dag, Mapping) and isinstance(legacy_dag.get("nodes"), list):
         for node in legacy_dag["nodes"]:
@@ -126,10 +120,10 @@ def build_artifact_dag_v2(manifest: Mapping[str, Any], *, legacy_dag: Mapping[st
         digest = row.get("sha256")
         lifecycle = ROLE_LIFECYCLE.get(role, "mutable")
         node = {
-            "artifact_id": _artifact_id(role, path, digest), "role": role, "path": _relpath(path, project_root),
+            "artifact_id": artifact_id(role, path, digest), "role": role, "path": _relpath(path, project_root),
             "producer_id": str(row.get("source") or "legacy-migration"), "dependencies": [
                 {"artifact_id": path_ids[input_path], "relation": "legacy_input"}
-                for input_path in sorted(dependency_paths.get(path, set())) if input_path in path_ids and path_ids[input_path] != _artifact_id(role, path, digest)
+                for input_path in sorted(dependency_paths.get(path, set())) if input_path in path_ids and path_ids[input_path] != artifact_id(role, path, digest)
             ],
             "lifecycle": lifecycle,
             "freshness": "stale" if any(path in conflict for conflict in conflicts) else "unknown",
@@ -167,7 +161,7 @@ def normalize_run_index(legacy_index: Mapping[str, Any] | None, *, control_path:
         if not isinstance(path, str) or not path:
             notes["unresolved"].append(f"run_index.runs[{index}] has no receipt_path")
             continue
-        receipt_id = str(row.get("command_id") or _artifact_id("receipt", path))
+        receipt_id = str(row.get("command_id") or artifact_id("receipt", path))
         is_selected = bool(row.get("selected", False))
         if is_selected:
             selected.append(receipt_id)
@@ -267,4 +261,4 @@ def validate_artifact_dag_ownership(dag: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-__all__ = ["sha256_file", "sha256_json", "build_artifact_dag_v2", "normalize_run_index", "invalidate_downstream", "validate_artifact_dag_ownership"]
+__all__ = ["sha256_file", "sha256_json", "artifact_id", "build_artifact_dag_v2", "normalize_run_index", "invalidate_downstream", "validate_artifact_dag_ownership"]
