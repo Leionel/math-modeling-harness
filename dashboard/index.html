@@ -182,8 +182,33 @@
         border-left: 1px solid var(--line);
         padding-left: 24px;
       }
-      .inspector h2 {
-        margin-bottom: 20px;
+      .inspector-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+      .inspector-head h2 {
+        margin: 0;
+      }
+      .inspector-close {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        flex-shrink: 0;
+      }
+      .inspector-close:hover {
+        color: var(--ink);
+        background: var(--soft);
+        border-color: var(--line);
       }
       .inspector dt {
         color: var(--muted);
@@ -390,9 +415,48 @@
         margin-top: 16px;
       }
       #notice {
-        min-height: 20px;
-        color: var(--muted);
-        font-size: 12px;
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 50;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        max-width: min(440px, calc(100vw - 40px));
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: #133446;
+        color: #f4f9fc;
+        border: 1px solid #244e65;
+        box-shadow: 0 10px 24px rgba(16, 42, 67, 0.24);
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+        opacity: 0;
+        transform: translateY(8px);
+        visibility: hidden;
+        pointer-events: none;
+        transition:
+          opacity 0.18s ease,
+          transform 0.18s ease,
+          visibility 0.18s ease;
+      }
+      :root[data-theme="dark"] #notice {
+        background: #1e2a38;
+        color: #eef4fb;
+        border-color: #3a4f66;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+      }
+      #notice.visible {
+        opacity: 1;
+        transform: translateY(0);
+        visibility: visible;
+        pointer-events: auto;
+      }
+      #notice svg {
+        flex-shrink: 0;
+        color: #5bb5c5;
       }
       #connection {
         color: var(--muted);
@@ -510,6 +574,10 @@
         background: var(--panel);
         min-width: 0;
       }
+      .figure-tile[aria-pressed="true"] {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 2px var(--blue);
+      }
       .figure-sheet {
         aspect-ratio: 4/3;
         display: grid;
@@ -608,8 +676,12 @@
         margin: 18px 0;
       }
       @media (prefers-reduced-motion: reduce) {
-        button {
+        button,
+        #notice {
           transition: none;
+        }
+        #notice {
+          transform: none;
         }
         .row:hover,
         .nav button:hover {
@@ -688,6 +760,12 @@
         .inspector {
           padding: 18px;
         }
+        #notice {
+          left: 16px;
+          right: 16px;
+          bottom: 16px;
+          max-width: none;
+        }
       }
     </style>
   </head>
@@ -705,19 +783,20 @@
           <div class="tools">
             <span id="connection" role="status"></span
             ><button id="refresh"></button><button id="pause"></button
-            ><button id="theme"></button><button id="lang"></button>
+            ><button id="shell"></button><button id="theme"></button
+            ><button id="lang"></button>
           </div>
         </header>
         <div class="workspace">
           <main class="main">
             <div id="error" role="alert"></div>
             <div id="content"></div>
-            <div id="notice" role="status"></div>
           </main>
           <aside class="inspector" id="inspector" aria-label="Details"></aside>
         </div>
       </div>
     </div>
+    <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
     <script src="/outcomes.js"></script>
     <script>
       const $ = (id) => document.getElementById(id),
@@ -733,8 +812,17 @@
                 "'": "&#39;",
               })[c],
           );
+      function defaultShell() {
+        const platform =
+          navigator.userAgentData?.platform ||
+          navigator.platform ||
+          navigator.userAgent ||
+          "";
+        return /win/i.test(platform) ? "powershell" : "posix";
+      }
       let lang = "zh",
         theme = "light",
+        shell = defaultShell(),
         view = "overview",
         data = null,
         selection = null,
@@ -746,12 +834,40 @@
         busy = false,
         lastFetch = null,
         transportError = "",
-        previewBlob = null;
+        previewBlob = null,
+        noticeTimer = null,
+        scrollAfterSelect = false;
       try {
         lang = localStorage.getItem("harness-console-lang") || "zh";
         theme = localStorage.getItem("harness-console-theme") || "light";
+        const savedShell = localStorage.getItem("harness-console-shell");
+        if (savedShell === "posix" || savedShell === "powershell")
+          shell = savedShell;
       } catch {}
       const tr = (zh, en) => (lang === "zh" ? zh : en);
+      const shellLabel = (s = shell) => (s === "posix" ? "POSIX" : "PowerShell");
+      const scrollBehavior = () =>
+        matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth";
+      function showToast(message, isFallback = false) {
+        const el = $("notice");
+        if (!el) return;
+        if (noticeTimer) clearTimeout(noticeTimer);
+        el.innerHTML =
+          (isFallback
+            ? ""
+            : '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>') +
+          `<span>${esc(message)}</span>`;
+        el.classList.add("visible");
+        noticeTimer = setTimeout(
+          () => {
+            el.classList.remove("visible");
+            noticeTimer = null;
+          },
+          isFallback ? 5000 : 3000,
+        );
+      }
       const words = {
         overview: ["概览", "Overview"],
         model: ["题目与模型", "Problem & models"],
@@ -855,6 +971,7 @@
         $("pause").textContent = paused
           ? tr("继续刷新", "Resume")
           : tr("暂停刷新", "Pause");
+        $("shell").textContent = tr("终端：", "Shell: ") + shellLabel();
         $("theme").textContent = tr("主题：", "Theme: ") + theme;
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
         $("connection").textContent = transportError
@@ -923,7 +1040,7 @@
               )
               .join(
                 "",
-              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
+              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr(`复制 ${shellLabel()} 检查命令`, `Copy ${shellLabel()} check command`)}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
             list(data.blockers || [], (b, i) =>
               row(
                 "issue",
@@ -1078,7 +1195,42 @@
             ),
         );
       }
+      function emptyInspectorPrompt() {
+        const prompts = {
+          overview: tr(
+            "选择左侧「需要处理」中的 Gate 诊断，查看中文解释、修复方向与复查命令。",
+            "Select a gate diagnostic under Needs attention to inspect its explanation, repair direction, and recheck command.",
+          ),
+          model: tr(
+            "选择小问或作者文件，查看模型合同、执行产物、验证义务与原文内容。",
+            "Select a question or authoring source to inspect model contracts, outputs, validation, and source text.",
+          ),
+          outcomes: tr(
+            "选择小问查看验证和写作边界；点击图卡查看大图与生图 prompt。",
+            "Select a question for validation and writing boundaries, or a figure for preview and generation prompt.",
+          ),
+          runs: tr(
+            "选择执行回执、评审记录、执行日志或待审版本绑定，查看完整证据。",
+            "Select an execution receipt, review, log, or reviewed version binding to inspect full evidence.",
+          ),
+          paper: tr(
+            "选择论文或图表产物、实际论文源，查看新鲜度、依赖与文件预览。",
+            "Select a paper or figure artifact or actual paper source to inspect freshness, dependencies, and previews.",
+          ),
+          results: tr(
+            "选择已登记成果，查看路径、新鲜度、上游依赖、下载链接或文件预览。",
+            "Select a registered deliverable to inspect its path, freshness, upstream dependencies, download link, or preview.",
+          ),
+          settings: tr(
+            "此页汇总当前环境、只读事实来源与完整机器快照；切换其他标签页可查看单项详情。",
+            "This view summarizes environment details, read-only fact sources, and the full machine snapshot; switch tabs to inspect individual items.",
+          ),
+        };
+        return `<p class="muted">${prompts[view] || tr("选择左侧条目，查看来源和依赖。", "Select an item to inspect provenance and details.")}</p>`;
+      }
       function inspect() {
+        const shouldScroll = scrollAfterSelect;
+        scrollAfterSelect = false;
         let selected = selection;
         if (!selected && view === "outcomes") {
           const question = data.question_workbench?.questions?.find(
@@ -1087,17 +1239,12 @@
           if (question)
             selected = { kind: "question", id: question.question_id };
         }
-        if (!selected && view !== "outcomes" && data.blockers?.length)
-          selected = { kind: "issue", id: 0 };
-        let body =
-            view === "outcomes"
-              ? `<p class="muted">${tr("选择小问查看验证和写作边界；点击图卡查看大图与生图 prompt。", "Select a question for validation and writing boundaries, or a figure for preview and generation prompt.")}</p>`
-              : "",
+        let body = "",
           title = tr("工作详情", "Work details");
         if (selected?.kind === "issue") {
           const b = data.blockers?.[selected.id];
           if (b)
-            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")}</button><button data-copy="posix">${tr("复制 bash 复查", "Copy bash recheck")}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")}</button>` : ""}</div>`;
+            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr(`复制 ${shellLabel()} 复查命令`, `Copy ${shellLabel()} recheck`)}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr(`复制 ${shellLabel()} 编译命令`, `Copy ${shellLabel()} compile`)}</button>` : ""}</div>`;
         } else if (selected?.kind === "source") {
           const s = (data.user_sources || []).find(
             (s) => s.source_id === selected.id,
@@ -1171,8 +1318,11 @@
             body = `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
           }
         }
+        const closeButton = selection
+          ? `<button class="inspector-close" id="close-inspector" type="button" data-close-inspector="1" aria-label="${tr("关闭详情", "Close details")}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg><span>${tr("关闭", "Close")}</span></button>`
+          : "";
         $("inspector").innerHTML =
-          `<h2>${title}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+          `<div class="inspector-head"><h2>${title}</h2>${closeButton}</div>${body || emptyInspectorPrompt()}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
         if ($("load-source"))
           $("load-source").onclick = async () => {
             const output = $("source-content");
@@ -1188,19 +1338,50 @@
                 tr("读取失败：", "Read failed: ") + e.message;
             }
           };
+        if (shouldScroll) {
+          const previewEl = $("content").querySelector(
+            ".gallery-large, .preview",
+          );
+          if (matchMedia("(max-width: 1150px)").matches) {
+            $("inspector").scrollIntoView({
+              behavior: scrollBehavior(),
+              block: "start",
+            });
+          } else if (previewEl) {
+            previewEl.scrollIntoView({
+              behavior: scrollBehavior(),
+              block: "start",
+            });
+          }
+        }
       }
-      function checkCommand() {
+      function quoteShellArg(value, targetShell = shell) {
+        const raw = String(value ?? "");
+        return targetShell === "posix"
+          ? "'" + raw.replace(/'/g, "'\\''") + "'"
+          : "'" + raw.replace(/'/g, "''") + "'";
+      }
+      function checkCommand(targetShell = shell) {
         const gate = String(data?.first_blocked_gate || "").toUpperCase(),
-          root = String(data?.project_root || "").replace(/'/g, "''");
+          root = quoteShellArg(data?.project_root || "", targetShell);
         return gate && names[gate]
-          ? `harness check ${gate} --project '${root}' --json`
-          : `harness status --project '${root}' --json`;
+          ? `harness check ${gate} --project ${root} --json`
+          : `harness status --project ${root} --json`;
       }
       document.addEventListener("click", async (e) => {
         const b = e.target.closest(
-          "[data-view],[data-kind],[data-filter],[data-copy]",
+          "[data-view],[data-kind],[data-filter],[data-copy],[data-close-inspector]",
         );
         if (!b) return;
+        if (b.dataset.closeInspector) {
+          selection = null;
+          if (previewBlob) {
+            URL.revokeObjectURL(previewBlob);
+            previewBlob = null;
+          }
+          render();
+          return;
+        }
         if (b.dataset.copy) {
           let copiedText = "";
           try {
@@ -1212,33 +1393,37 @@
             const source = (data.user_sources || []).find(
               (s) => s.source_id === selection?.id,
             );
+            const activeShell = b.dataset.copy === "posix" ? "posix" : shell;
             const text =
-              b.dataset.copy === "posix"
-                ? action?.command?.posix || checkCommand()
-                : b.dataset.copy === "compile"
-                  ? action?.compile_command?.powershell || checkCommand()
-                  : b.dataset.copy === "path"
+              b.dataset.copy === "compile"
+                ? action?.compile_command?.[activeShell] ||
+                  checkCommand(activeShell)
+                : b.dataset.copy === "path"
+                  ? source?.path
                     ? data.project_root.replace(/[\\/]$/, "") +
                       "/" +
                       source.path
-                    : action?.command?.powershell || checkCommand();
+                    : ""
+                  : action?.command?.[activeShell] || checkCommand(activeShell);
             copiedText = text;
             await navigator.clipboard.writeText(text);
-            $("notice").textContent = tr(
-              "已复制" +
-                (b.dataset.copy === "path"
-                  ? "文件路径"
-                  : b.dataset.copy === "posix"
-                    ? " bash 命令"
-                    : " PowerShell 命令"),
+            showToast(
               b.dataset.copy === "path"
-                ? "File path copied"
-                : b.dataset.copy === "posix"
-                  ? "bash command copied"
-                  : "PowerShell command copied",
+                ? tr("已复制文件路径", "File path copied")
+                : tr(
+                    `已复制 ${shellLabel(activeShell)} 命令`,
+                    `${shellLabel(activeShell)} command copied`,
+                  ),
             );
           } catch {
-            $("notice").textContent = copiedText || checkCommand();
+            const fallback = copiedText || checkCommand(shell);
+            showToast(
+              tr(
+                "无法访问剪贴板，请手动复制：",
+                "Clipboard unavailable; copy manually: ",
+              ) + fallback,
+              true,
+            );
           }
           return;
         }
@@ -1250,7 +1435,10 @@
         } else if (b.dataset.filter) {
           filter = b.dataset.filter;
           selection = null;
-        } else selection = { kind: b.dataset.kind, id: b.dataset.id };
+        } else {
+          selection = { kind: b.dataset.kind, id: b.dataset.id };
+          scrollAfterSelect = true;
+        }
         if (previewBlob) {
           URL.revokeObjectURL(previewBlob);
           previewBlob = null;
@@ -1290,6 +1478,13 @@
       $("pause").onclick = () => {
         paused = !paused;
         chrome();
+      };
+      $("shell").onclick = () => {
+        shell = shell === "posix" ? "powershell" : "posix";
+        try {
+          localStorage.setItem("harness-console-shell", shell);
+        } catch {}
+        render();
       };
       $("lang").onclick = () => {
         lang = lang === "zh" ? "en" : "zh";

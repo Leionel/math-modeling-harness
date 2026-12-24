@@ -20,10 +20,14 @@ const path = require("node:path");
     assert.equal(snapshot.question_workbench.questions[0].question_id, "q2");
     await page.goto(url);
     await page.locator(".action").waitFor();
-    await page.getByRole("button", { name: "复制 bash 复查", exact: true }).click();
+    await page.locator('#content [data-kind="issue"]').first().click();
+    if (!(await page.locator("#shell").textContent()).includes("POSIX")) {
+      await page.locator("#shell").click();
+    }
+    await page.getByRole("button", { name: "复制 POSIX 复查命令", exact: true }).click();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     assert.ok(copied.includes(snapshot.project_root));
-    assert.ok(await page.locator("#notice").getByText("已复制 bash 命令").isVisible());
+    assert.ok(await page.locator("#notice.visible").getByText("已复制 POSIX 命令").isVisible());
     await page.locator('#nav [data-view="model"]').click();
     await page.locator('[data-kind="question"][data-id="q2"]').click();
     assert.ok(await page.locator("#inspector").getByText("raw_results.json", { exact: true }).isVisible());
