@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Thin user-facing CLI for the math-modeling evidence Harness.
+"""Evidence-bound CLI for math-modeling projects.
 
-The CLI resolves a project root, resolves one capability preset, and dispatches
-to the existing receipts, checkers, freeze, and migration scripts. It does
-not implement Gate policy or create a second orchestration engine.
+Manage a modeling run from initialization through execution receipts,
+deterministic Gate checks, human checkpoints, and submission verification.
 """
 
 from __future__ import annotations
@@ -58,7 +57,7 @@ from qa.plan_selective_rerun import plan_selective_rerun  # noqa: E402
 from qa.paper_audit import audit_paper  # noqa: E402
 from doctor_core import STAGES as DOCTOR_STAGES, evaluate_capabilities, format_capability_report  # noqa: E402
 from views.question_workbench import question_workbench  # noqa: E402
-from gate_order import GATE_ORDER  # noqa: E402
+from gate_order import GATE_ORDER, format_stage_help  # noqa: E402
 
 
 PRESETS = ("sprint", "research", "submission")
@@ -1111,6 +1110,92 @@ def _questions(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+_PREPARE_STAGES = ("M1", "W1", "W2", "S1")
+
+_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Core Workflow", ("init", "status", "prepare", "execute", "check", "submit")),
+    ("Human Oversight", ("checkpoint", "mode")),
+    (
+        "Authoring & Review",
+        ("research", "model", "solve", "paper", "figure", "authoring", "context", "precedents", "review", "freeze", "ai"),
+    ),
+    ("Diagnostics & Branching", ("doctor", "profile", "questions", "setup", "fork", "compare")),
+    ("Compatibility Aliases", ("run", "validate", "diff")),
+    ("Maintainer & Verification Utilities", ("reproduce", "bench", "migrate", "agents")),
+)
+
+_DEFAULT_SUMMARY_LINES: tuple[tuple[str, str], ...] = (
+    ("Authoring", "research, model, solve, paper, figure, authoring, context, precedents"),
+    ("Review/AI", "review, freeze, ai"),
+    ("Diagnostics", "doctor, profile, questions, setup, fork, compare"),
+)
+
+
+class _HelpAllAction(argparse.Action):
+    """Print every subcommand grouped by workflow tier and exit."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, default: str = argparse.SUPPRESS, help: str | None = None) -> None:
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        if isinstance(parser, _GroupedRootParser):
+            parser._print_message(parser.format_help_all(), sys.stdout)
+        else:
+            parser.print_help()
+        parser.exit()
+
+
+class _GroupedRootParser(argparse.ArgumentParser):
+    """Root parser that groups default --help by workflow tier and supports --help-all."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._command_help: dict[str, str] = {}
+
+    def _format_header(self) -> list[str]:
+        lines = [self.format_usage().rstrip()]
+        if self.description:
+            lines.extend(["", self.description.strip()])
+        lines.extend([
+            "",
+            "options:",
+            "  -h, --help      show this help message and exit",
+            "  --help-all      show all 32 commands grouped by workflow tier and exit",
+        ])
+        return lines
+
+    def _format_group(self, heading: str, names: tuple[str, ...]) -> list[str]:
+        lines = ["", f"{heading}:"]
+        for name in names:
+            description = self._command_help.get(name, "")
+            lines.append(f"  {name:<14}{description}")
+        return lines
+
+    def format_help(self) -> str:
+        lines = self._format_header()
+        for heading, names in _COMMAND_GROUPS[:2]:
+            lines.extend(self._format_group(heading, names))
+        lines.extend(["", "Authoring and Diagnostics:"])
+        for label, summary in _DEFAULT_SUMMARY_LINES:
+            lines.append(f"  {label:<14}{summary}")
+        lines.extend([
+            "",
+            "Run 'harness --help-all' to list all 32 commands (including compatibility aliases and maintainer utilities).",
+            "Run 'harness <command> --help' for subcommand options and stage codes.",
+        ])
+        return "\n".join(lines) + "\n"
+
+    def format_help_all(self) -> str:
+        lines = self._format_header()
+        for heading, names in _COMMAND_GROUPS:
+            lines.extend(self._format_group(heading, names))
+        lines.extend([
+            "",
+            "Run 'harness <command> --help' for subcommand options and stage codes.",
+        ])
+        return "\n".join(lines) + "\n"
+
+
 def _add_common(parser: argparse.ArgumentParser, *, machine: bool = True) -> None:
     parser.add_argument("--project", default=".", help="project root")
     if machine:
@@ -1118,10 +1203,24 @@ def _add_common(parser: argparse.ArgumentParser, *, machine: bool = True) -> Non
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="harness", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = _GroupedRootParser(prog="harness", description=__doc__)
+    parser.add_argument(
+        "--help-all",
+        action=_HelpAllAction,
+        help="show all 32 commands grouped by workflow tier and exit",
+    )
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+        metavar="<command>",
+        parser_class=argparse.ArgumentParser,
+    )
 
-    init = sub.add_parser("init", help="create a new v2 project")
+    def add_cmd(name: str, *, help: str, **kwargs: Any) -> argparse.ArgumentParser:
+        parser._command_help[name] = help
+        return sub.add_parser(name, help=help, **kwargs)
+
+    init = add_cmd("init", help="create a new v2 project")
     _add_common(init)
     init.add_argument("--competition", required=True, help="competition seed name or YAML path")
     init.add_argument("--preset", choices=PRESETS, default="research")
@@ -1129,26 +1228,35 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true")
     init.set_defaults(handler=_init)
 
-    status = sub.add_parser("status", help="read-only factual status")
+    status = add_cmd("status", help="read-only factual status")
     _add_common(status)
     status.add_argument("--manifest", default=None)
     status.set_defaults(handler=lambda args: _status(args))
 
-    checkpoint = sub.add_parser("checkpoint", help="name a coherent run state so a branch can be forked from it")
+    checkpoint = add_cmd(
+        "checkpoint",
+        help="record human gate approvals (approve) and run state snapshots (create, verify, list)",
+        description=(
+            "Manage human gate approval decisions and named run state snapshots.\n\n"
+            "Use 'approve' to record a human gate decision (append-only evidence + manifest row).\n"
+            "Use 'create', 'verify', and 'list' to manage named run state snapshots for branching."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     checkpoint_sub = checkpoint.add_subparsers(dest="checkpoint_action", required=True)
-    checkpoint_create = checkpoint_sub.add_parser("create", help="record one checkpoint under .harness/checkpoints/")
+    checkpoint_create = checkpoint_sub.add_parser("create", help="record one run state snapshot under .harness/checkpoints/")
     _add_common(checkpoint_create)
     checkpoint_create.add_argument("--name", required=True)
     checkpoint_create.add_argument("--force", action="store_true")
     checkpoint_create.set_defaults(handler=_checkpoint)
-    checkpoint_verify = checkpoint_sub.add_parser("verify", help="recompute every recorded digest")
+    checkpoint_verify = checkpoint_sub.add_parser("verify", help="recompute every recorded snapshot digest")
     _add_common(checkpoint_verify)
     checkpoint_verify.add_argument("--name", required=True)
     checkpoint_verify.set_defaults(handler=_checkpoint)
-    checkpoint_list = checkpoint_sub.add_parser("list", help="list recorded checkpoints")
+    checkpoint_list = checkpoint_sub.add_parser("list", help="list recorded run state snapshots")
     _add_common(checkpoint_list)
     checkpoint_list.set_defaults(handler=_checkpoint)
-    checkpoint_approve = checkpoint_sub.add_parser("approve", help="record one human checkpoint decision (append-only evidence + manifest row)")
+    checkpoint_approve = checkpoint_sub.add_parser("approve", help="record one human gate decision (append-only evidence + manifest row)")
     _add_common(checkpoint_approve)
     checkpoint_approve.add_argument("stage", help="checkpoint stage, lowercase (e.g. w1)")
     checkpoint_approve.add_argument("--role", required=True, help="deciding role; recorded as a declaration, not a verified identity")
@@ -1163,13 +1271,13 @@ def build_parser() -> argparse.ArgumentParser:
     checkpoint_approve.add_argument("--note", default="")
     checkpoint_approve.set_defaults(handler=_checkpoint)
 
-    mode = sub.add_parser("mode", help="record how much of this run an agent may drive unattended")
+    mode = add_cmd("mode", help="record how much of this run an agent may drive unattended")
     _add_common(mode)
     mode.add_argument("value", choices=("auto", "accept-edits"), help="auto: no prompts except at a human Gate; accept-edits: confirm file edits")
     mode.add_argument("--set-by", required=True, help="who changed the mode; recorded as a declaration, not a verified identity")
     mode.set_defaults(handler=_mode)
 
-    fork = sub.add_parser("fork", help="copy a checkpointed run state into a new project root")
+    fork = add_cmd("fork", help="copy a checkpointed run state into a new project root")
     _add_common(fork)
     fork.add_argument("--from", dest="source", required=True, help="checkpoint name to fork from")
     fork.add_argument("--name", required=True, help="branch name recorded in fork.json")
@@ -1177,19 +1285,19 @@ def build_parser() -> argparse.ArgumentParser:
     fork.add_argument("--force", action="store_true")
     fork.set_defaults(handler=_fork)
 
-    diff = sub.add_parser("diff", help="diff two run roots as facts, never as a verdict")
+    diff = add_cmd("diff", help="diff two run roots as facts, never as a verdict")
     _add_common(diff)
     diff.add_argument("run_a")
     diff.add_argument("run_b")
     diff.set_defaults(handler=_diff)
 
-    compare = sub.add_parser("compare", help="diff two run roots and verify each side's checkpoints")
+    compare = add_cmd("compare", help="diff two run roots and verify each side's checkpoints")
     _add_common(compare)
     compare.add_argument("run_a")
     compare.add_argument("run_b")
     compare.set_defaults(handler=_compare)
 
-    reproduce = sub.add_parser("reproduce", help="re-run one recorded command from its receipt and compare bytes")
+    reproduce = add_cmd("reproduce", help="re-run one recorded command from its receipt and compare bytes")
     reproduce.add_argument("source", help="a command receipt, or a capsule derived from one")
     reproduce.add_argument("--capsule-out", help="write the derived execution capsule here")
     reproduce.add_argument("--no-isolate", action="store_true", help="run in the recorded root instead of a copy")
@@ -1197,7 +1305,7 @@ def build_parser() -> argparse.ArgumentParser:
     reproduce.add_argument("--json", action="store_true")
     reproduce.set_defaults(handler=_reproduce)
 
-    bench = sub.add_parser("bench", help="re-run one declared task against a harness revision")
+    bench = add_cmd("bench", help="re-run one declared task against a harness revision")
     bench_sub = bench.add_subparsers(dest="bench_action", required=True)
     bench_run = bench_sub.add_parser("run", help="record engineering facts for one task and harness revision")
     _add_common(bench_run)
@@ -1215,9 +1323,15 @@ def build_parser() -> argparse.ArgumentParser:
     bench_compare.add_argument("report_b")
     bench_compare.set_defaults(handler=_bench)
 
-    check = sub.add_parser("check", help="run one existing Gate checker")
+    gate_choices = tuple(name.upper() for name in GATE_ORDER)
+    check = add_cmd(
+        "check",
+        help="run one existing Gate checker",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=format_stage_help(gate_choices, title="Gate stage codes:"),
+    )
     _add_common(check)
-    check.add_argument("gate", choices=tuple(name.upper() for name in GATE_ORDER))
+    check.add_argument("gate", choices=gate_choices, help="Gate stage code to check (see list below)")
     check.add_argument("--manifest", default=None)
     check.add_argument(
         "--profile",
@@ -1228,7 +1342,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--strict", action="store_true")
     check.set_defaults(handler=_check)
 
-    validate = sub.add_parser("validate", help="run existing deterministic W2 QA through check_gates")
+    validate = add_cmd("validate", help="run existing deterministic W2 QA through check_gates")
     _add_common(validate)
     validate.add_argument("--manifest", default=None)
     validate.add_argument(
@@ -1240,7 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--strict", action="store_true")
     validate.set_defaults(handler=_validate)
 
-    review = sub.add_parser("review", help="execute the review plane: deterministic QA and selected review perspectives")
+    review = add_cmd("review", help="execute the review plane: deterministic QA and selected review perspectives")
     _add_common(review)
     review.add_argument("--manifest", default=None)
     review.add_argument("--semantic", action="store_true", help="run only the semantic critic perspective")
@@ -1257,7 +1371,7 @@ def build_parser() -> argparse.ArgumentParser:
     review.set_defaults(handler=_review)
 
     def add_execution_parser(name: str, help_text: str) -> None:
-        command_parser = sub.add_parser(name, help=help_text)
+        command_parser = add_cmd(name, help=help_text)
         _add_common(command_parser)
         command_parser.add_argument("--manifest", default=None)
         command_parser.add_argument("--stage", required=True, choices=("safety", "smoke", "full", "freeze", "evidence", "qa", "review", "submission"))
@@ -1281,7 +1395,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_execution_parser("execute", "execute one real command and capture a v2 command receipt")
     add_execution_parser("run", "compatibility alias for execute; capture a v2 command receipt")
 
-    freeze = sub.add_parser("freeze", help="dispatch existing result/submission freeze")
+    freeze = add_cmd("freeze", help="dispatch existing result/submission freeze")
     _add_common(freeze)
     freeze.add_argument("--kind", choices=("results", "submission"), default="results")
     freeze.add_argument("--source")
@@ -1307,13 +1421,18 @@ def build_parser() -> argparse.ArgumentParser:
     freeze.add_argument("--timezone")
     freeze.set_defaults(handler=_freeze)
 
-    prepare = sub.add_parser("prepare", help="render deterministic human-facing projections without changing Gate truth")
+    prepare = add_cmd(
+        "prepare",
+        help="render deterministic human-facing projections without changing Gate truth",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=format_stage_help(_PREPARE_STAGES, title="Prepare stage codes:"),
+    )
     _add_common(prepare)
-    prepare.add_argument("stage", choices=("M1", "W1", "W2", "S1"))
+    prepare.add_argument("stage", choices=_PREPARE_STAGES, help="workflow stage code to prepare (see list below)")
     prepare.add_argument("--manifest", default=None)
     prepare.set_defaults(handler=_prepare)
 
-    authoring = sub.add_parser("authoring", help="check or explicitly migrate the authoring source plane")
+    authoring = add_cmd("authoring", help="check or explicitly migrate the authoring source plane")
     authoring_sub = authoring.add_subparsers(dest="authoring_action", required=True)
     authoring_check = authoring_sub.add_parser("check", help="inspect authoring source/output freshness without changing files")
     _add_common(authoring_check)
@@ -1323,14 +1442,14 @@ def build_parser() -> argparse.ArgumentParser:
     authoring_migrate.add_argument("--dry-run", action="store_true", help="report the migration without writing files")
     authoring_migrate.set_defaults(handler=_authoring)
 
-    research = sub.add_parser("research", help="prepare the human-authored research surface; it does not run a Gate")
+    research = add_cmd("research", help="prepare the human-authored research surface; it does not run a Gate")
     _add_common(research)
     research.add_argument("--compile", action="store_true", help="compile .harness/authoring/research_basis.yaml to JSON IR")
     research.add_argument("--source", help="authoring source; defaults to .harness/authoring/research_basis.yaml")
     research.add_argument("--output", help="compiled JSON path; defaults to .harness/contracts/research_basis.json")
     research.set_defaults(handler=_research)
 
-    model = sub.add_parser("model", help="prepare model-decision authoring or compile its explicit YAML contract source")
+    model = add_cmd("model", help="prepare model-decision authoring or compile its explicit YAML contract source")
     _add_common(model)
     model.add_argument("--compile", action="store_true", help="compile .harness/authoring/model_contract.yaml to JSON IR")
     model.add_argument("--source", help="authoring source; defaults to .harness/authoring/model_contract.yaml")
@@ -1338,7 +1457,7 @@ def build_parser() -> argparse.ArgumentParser:
     model.add_argument("--output", help="compiled JSON path; defaults to .harness/contracts/model_contract.json")
     model.set_defaults(handler=_model)
 
-    solve = sub.add_parser("solve", help="prepare solve authoring or dispatch one real receipt-captured command")
+    solve = add_cmd("solve", help="prepare solve authoring or dispatch one real receipt-captured command")
     solve.add_argument("--tasks", action="store_true", help="compile the per-model implementation task view from the model contract")
     solve.add_argument("--rerun-plan", action="store_true", help="project the minimal rerun set and pending gates after a change; never executes anything")
     solve.add_argument("--dag", help="artifact DAG path for --rerun-plan; defaults to the active control layout")
@@ -1364,7 +1483,7 @@ def build_parser() -> argparse.ArgumentParser:
     solve.add_argument("command", nargs=argparse.REMAINDER, help="real command after --")
     solve.set_defaults(handler=_solve)
 
-    paper = sub.add_parser("paper", help="section-local paper authoring façades")
+    paper = add_cmd("paper", help="section-local paper authoring facades")
     paper_sub = paper.add_subparsers(dest="paper_action", required=True)
     paper_plan = paper_sub.add_parser("plan", help="create paper/00_PAPER_PLAN.md when absent")
     _add_common(paper_plan)
@@ -1396,7 +1515,7 @@ def build_parser() -> argparse.ArgumentParser:
         section.add_argument("--role", help="soft section role for the author brief; it does not change Gate policy")
         section.set_defaults(handler=_paper)
 
-    figure = sub.add_parser("figure", help="create a figure brief and route it to the appropriate tool family")
+    figure = add_cmd("figure", help="create a figure brief and route it to the appropriate tool family")
     _add_common(figure)
     figure.add_argument("figure_id")
     figure.add_argument("--compile", action="store_true", help="compile the hidden diagram-spec YAML source when a structured producer needs it")
@@ -1423,12 +1542,12 @@ def build_parser() -> argparse.ArgumentParser:
     figure.add_argument("--ai-policy", choices=("allowed", "forbidden", "unknown"), default="unknown", help="current competition-profile stance on generated imagery")
     figure.set_defaults(handler=_figure)
 
-    context = sub.add_parser("context", help="show the minimal stage-local context plan")
+    context = add_cmd("context", help="show the minimal stage-local context plan")
     _add_common(context)
     context.add_argument("--stage", required=True, help="research, model, solve, or paper:<section>")
     context.set_defaults(handler=_context)
 
-    precedents = sub.add_parser("precedents", help="consume quarantined precedent knowledge through cards only")
+    precedents = add_cmd("precedents", help="consume quarantined precedent knowledge through cards only")
     precedents_sub = precedents.add_subparsers(dest="precedents_action", required=True)
     precedents_select = precedents_sub.add_parser(
         "select",
@@ -1444,7 +1563,7 @@ def build_parser() -> argparse.ArgumentParser:
     precedents_select.add_argument("--limit", type=int, default=3)
     precedents_select.set_defaults(handler=_precedents)
 
-    submit = sub.add_parser("submit", help="thin submission-facing façade")
+    submit = add_cmd("submit", help="verify submission readiness (S1) or a portal receipt against F1")
     submit_sub = submit.add_subparsers(dest="submit_action", required=True)
     submit_check = submit_sub.add_parser("check", help="dispatch the existing factual S1 checker")
     _add_common(submit_check)
@@ -1460,7 +1579,7 @@ def build_parser() -> argparse.ArgumentParser:
     submit_receipt.add_argument("--receipt", required=True)
     submit_receipt.set_defaults(handler=_submit_receipt)
 
-    ai = sub.add_parser("ai", help="declare or record AI usage in the v2 control manifest")
+    ai = add_cmd("ai", help="declare or record AI usage in the v2 control manifest")
     ai_sub = ai.add_subparsers(dest="ai_action", required=True)
 
     ai_status = ai_sub.add_parser("status", help="show the current tri-state AI declaration")
@@ -1505,7 +1624,7 @@ def build_parser() -> argparse.ArgumentParser:
     ai_verify.add_argument("--checked-at")
     ai_verify.set_defaults(handler=_ai)
 
-    profile = sub.add_parser("profile", help="show preset capabilities and profile status")
+    profile = add_cmd("profile", help="show preset capabilities and profile status")
     _add_common(profile)
     profile.add_argument("--manifest", default=None)
     profile.add_argument("--preset", choices=PRESETS, default="research")
@@ -1514,24 +1633,34 @@ def build_parser() -> argparse.ArgumentParser:
     profile.add_argument("--profile-id", help="compose a named profile instead of the project's resolved one")
     profile.set_defaults(handler=_profile)
 
-    doctor = sub.add_parser("doctor", help="check Python, optional dependencies, schemas, and critical files")
+    doctor = add_cmd(
+        "doctor",
+        help="check Python, optional dependencies, schemas, and critical files",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=format_stage_help(DOCTOR_STAGES, title="Doctor stage codes:"),
+    )
     _add_common(doctor)
     doctor.add_argument("--offline", action="store_true", help="reserved compatibility flag; does not download anything")
     doctor.add_argument("--verbose", action="store_true", help="show missing capabilities for later stages and optional routes")
-    doctor.add_argument("--stage", choices=DOCTOR_STAGES, help="report only the capabilities required by one workflow stage")
-    questions = sub.add_parser("questions", help="read declared question tasks, validation evidence and paper locations")
+    doctor.add_argument("--stage", choices=DOCTOR_STAGES, help="report only the capabilities required by one workflow stage (see list below)")
+    questions = add_cmd("questions", help="read declared question tasks, validation evidence and paper locations")
     _add_common(questions)
     questions.add_argument("--question", help="filter an explicitly declared question id, such as q2")
     questions.set_defaults(handler=_questions)
     doctor.set_defaults(handler=_doctor)
 
-    setup = sub.add_parser("setup", help="render one draft-only DSH setup card")
+    setup = add_cmd(
+        "setup",
+        help="render one draft-only DSH setup card",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=format_stage_help(DOCTOR_STAGES, title="Stage codes:"),
+    )
     _add_common(setup)
     setup.add_argument("--manifest", default=None)
-    setup.add_argument("--stage", choices=DOCTOR_STAGES, help="stage to include in the capability readout")
+    setup.add_argument("--stage", choices=DOCTOR_STAGES, help="stage to include in the capability readout (see list below)")
     setup.set_defaults(handler=_setup)
 
-    migrate = sub.add_parser("migrate", help="dispatch the non-destructive v1 to v2 migration")
+    migrate = add_cmd("migrate", help="dispatch the non-destructive v1 to v2 migration")
     _add_common(migrate)
     migrate.add_argument("--manifest")
     migrate.add_argument("--output-dir")
@@ -1540,7 +1669,7 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("--layout", choices=("hidden",), help="plan or apply a v2 control-state relocation into .harness/state")
     migrate.add_argument("--apply", action="store_true", help="apply --layout hidden after inspecting its default dry-run report")
 
-    agents = sub.add_parser("agents", help="inspect declared agent role contracts")
+    agents = add_cmd("agents", help="inspect declared agent role contracts")
     agents_sub = agents.add_subparsers(dest="agents_command", required=True)
     agents_check = agents_sub.add_parser(
         "check",

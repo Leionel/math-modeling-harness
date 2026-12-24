@@ -17,8 +17,13 @@ import shlex
 from pathlib import Path
 from typing import Any, Mapping
 
+from gate_order import STAGE_DESCRIPTIONS
+
 
 STAGES = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
+DOCTOR_STAGE_DESCRIPTIONS: Mapping[str, str] = {
+    stage: STAGE_DESCRIPTIONS[stage] for stage in STAGES
+}
 PYTHON_DEPENDENCIES = ("yaml", "jsonschema", "numpy", "pandas", "scipy", "matplotlib")
 COMMANDS = ("git", "latexmk", "xelatex", "lualatex", "pdflatex", "pdfinfo", "pdffonts", "pdftoppm", "drawio")
 LEGACY_STRICT_COMMANDS = ("git", "latexmk", "xelatex", "lualatex", "pdfinfo", "pdffonts", "pdftoppm")
