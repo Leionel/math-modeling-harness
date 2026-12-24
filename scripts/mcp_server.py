@@ -56,6 +56,7 @@ if __package__:
 else:
     import mcp_tools
 
+from _common import resolve_within_root  # noqa: E402
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from project_layout import resolve_control_path  # noqa: E402
 
@@ -263,6 +264,7 @@ MODULE_CTX: dict[str, Any] = {
     "ToolCallError": ToolCallError,
     "project_artifact_dag": project_artifact_dag,
     "resolve_control_path": resolve_control_path,
+    "resolve_within_root": resolve_within_root,
     "run_harness": None,  # bound below once the function is defined
 }
 

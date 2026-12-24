@@ -11,14 +11,7 @@ import copy
 from pathlib import Path
 from typing import Any, Mapping
 
-from _common import resolve_path, sha256_file
-
-
-def _node_path(node: Mapping[str, Any], root: Path) -> Path | None:
-    raw = node.get("path")
-    if not isinstance(raw, str) or not raw:
-        return None
-    return resolve_path(raw, root).resolve()
+from _common import resolve_within_root, sha256_file
 
 
 def project_artifact_dag(
@@ -58,19 +51,21 @@ def project_artifact_dag(
             done[node_id] = "stale"
             return "stale"
         visiting.add(node_id)
-        path = _node_path(node, root)
+        raw_path = node.get("path")
+        path: Path | None = None
+        escaped = False
         lifecycle = str(node.get("lifecycle", "mutable"))
         current = True
-        if path is not None:
+        if isinstance(raw_path, str) and raw_path:
             try:
-                path.relative_to(root)
+                path = resolve_within_root(raw_path, root, label=f"artifact {node_id} path")
             except ValueError:
+                escaped = True
                 current = False
-                errors.append(f"artifact {node_id} path escapes project root: {node.get('path')}")
-        if path is None or not path.is_file():
+                errors.append(f"artifact {node_id} path escapes project root: {raw_path}")
+        if not escaped and (path is None or not path.is_file()):
             current = False
-            if path is None or path.is_relative_to(root):
-                errors.append(f"artifact {node_id} path does not exist: {node.get('path')}")
+            errors.append(f"artifact {node_id} path does not exist: {raw_path}")
         expected = node.get("sha256") or node.get("digest")
         actual: str | None = None
         if current and expected is not None:
@@ -105,7 +100,7 @@ def project_artifact_dag(
             elif receipt.get("exit_code") != 0:
                 current = False
                 errors.append(f"artifact {node_id} producer receipt failed: {node['producer_receipt_id']}")
-        status = "current" if current else ("not_run" if path is None or not path.is_file() else "stale")
+        status = "current" if current else ("stale" if escaped else ("not_run" if path is None or not path.is_file() else "stale"))
         node["freshness"] = status
         if actual is not None and expected is None and node.get("digest_owner"):
             # The projector reports a digest only when the DAG already named

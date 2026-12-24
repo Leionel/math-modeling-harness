@@ -229,6 +229,20 @@ def resolve_path(raw: str, root: Path) -> Path:
     return path if path.is_absolute() else root / path
 
 
+def resolve_within_root(raw_path: str | Path, root: Path, *, label: str = "path") -> Path:
+    """Resolve ``raw_path`` against ``root`` and require it to stay inside ``root``."""
+
+    resolved_root = root.resolve()
+    candidate = raw_path if isinstance(raw_path, Path) else resolve_path(raw_path, resolved_root)
+    try:
+        resolved = (candidate if candidate.is_absolute() else resolved_root / candidate).resolve()
+    except OSError as exc:
+        raise ValueError(f"{label} escapes project root: {raw_path}") from exc
+    if not resolved.is_relative_to(resolved_root):
+        raise ValueError(f"{label} escapes project root: {raw_path}")
+    return resolved
+
+
 def require_within(path: Path, root: Path, *, label: str) -> Path:
     """Resolve ``path`` and require it to remain inside ``root``."""
 

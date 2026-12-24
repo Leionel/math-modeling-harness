@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from _common import resolve_within_root
+
 CONTRACT_SCHEMA_BY_ROLE: dict[str, str] = {
     "model_contract": "model_contract.schema.json",
     "frozen_results": "frozen_results.schema.json",
@@ -110,8 +112,20 @@ def verify_artifact(root: Path, arguments: Mapping[str, Any], module: Mapping[st
     freshness = current.get("freshness")
     if freshness != "current":
         reasons.append(f"freshness is {freshness}")
-    schema_result = _verify_schema(root, node, module)
-    reasons.extend(schema_result["errors"])
+    resolve_within = module.get("resolve_within_root") or resolve_within_root
+    raw_path = node.get("path")
+    path_escape_error: str | None = None
+    if isinstance(raw_path, str) and raw_path:
+        try:
+            resolve_within(raw_path, root, label=f"artifact {artifact_id} path")
+        except ValueError as exc:
+            path_escape_error = str(exc)
+    if path_escape_error is not None:
+        reasons.append(path_escape_error)
+        schema_result = {"errors": [path_escape_error], "detail": "skipped (path escapes project root)"}
+    else:
+        schema_result = _verify_schema(root, node, module)
+        reasons.extend(schema_result["errors"])
     return {
         "artifact_id": artifact_id,
         "role": node.get("role"),
@@ -133,7 +147,14 @@ def _verify_schema(root: Path, node: Mapping[str, Any], module: Mapping[str, Any
     schema_name = CONTRACT_SCHEMA_BY_ROLE.get(role)
     if schema_name is None:
         return {"errors": [], "detail": "no schema is defined for this role"}
-    path = root / str(node.get("path"))
+    raw_path = node.get("path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return {"errors": [f"cannot schema-check {role}: file or schema missing"], "detail": schema_name}
+    resolve_within = module.get("resolve_within_root") or resolve_within_root
+    try:
+        path = resolve_within(raw_path, root, label=f"artifact {node.get('artifact_id') or role} path")
+    except ValueError as exc:
+        return {"errors": [str(exc)], "detail": "skipped (path escapes project root)"}
     schema_path = module["SCHEMA_DIR"] / schema_name
     if not path.is_file() or not schema_path.is_file():
         return {"errors": [f"cannot schema-check {role}: file or schema missing"], "detail": schema_name}

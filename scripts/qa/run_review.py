@@ -31,7 +31,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import append_ai_usage_record, child_env, load_structured, rel_path, resolve_path, sha256_file, write_json  # noqa: E402
+from _common import append_ai_usage_record, child_env, load_structured, rel_path, resolve_path, resolve_within_root, sha256_file, write_json  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from project_layout import resolve_control_path, resolve_manifest_path  # noqa: E402
 from redaction import redact_text  # noqa: E402
@@ -135,17 +135,23 @@ def build_bundle(
     bundle_dir = root / REVIEW_DIR / "bundle" / f"{_safe_run_component(state.run_id)}-{ts}"
     bundle_dir.mkdir(parents=True, exist_ok=True)
     files: list[dict[str, Any]] = []
-    dag_by_path = {
-        resolve_path(str(node["path"]), root).resolve(): node
-        for node in _v2_dag_nodes(state)
-        if isinstance(node.get("path"), str)
-    }
+    dag_by_path: dict[Path, dict[str, Any]] = {}
+    for node in _v2_dag_nodes(state):
+        if not isinstance(node.get("path"), str):
+            continue
+        try:
+            dag_by_path[resolve_within_root(str(node["path"]), root, label="artifact path")] = node
+        except ValueError:
+            continue
     seen: set[tuple[str, Path]] = set()
     source_dependencies: list[dict[str, str]] = []
     role_order = () if perspectives == ["human_prose"] else BUNDLE_ALLOW_ROLES
     for role in role_order:
         for item_index, (candidate, path) in enumerate(_v2_role_entries(state, role), start=1):
-            path = path.resolve()
+            try:
+                path = resolve_within_root(path, root, label=f"review bundle {role} path")
+            except ValueError:
+                continue
             if not path.is_file() or (role, path) in seen:
                 continue
             seen.add((role, path))
@@ -175,9 +181,13 @@ def build_bundle(
                     for source_path in source.files
                 )
     rules = root / "rules.txt"
-    if rules.is_file() and perspectives != ["human_prose"]:
+    try:
+        resolved_rules = resolve_within_root(rules, root, label="rules.txt")
+    except ValueError:
+        resolved_rules = None
+    if resolved_rules is not None and resolved_rules.is_file() and perspectives != ["human_prose"]:
         destination = bundle_dir / "rules_ref.txt"
-        shutil.copy2(rules, destination)
+        shutil.copy2(resolved_rules, destination)
         files.append({"role": "rules_ref", "artifact_id": None, "path": destination.name, "sha256": sha256_file(destination)})
     if "human_prose" in perspectives:
         files.extend(_human_prose_context(root, bundle_dir, focus_section=focus_section))
@@ -244,14 +254,21 @@ def _review_bindings(state: Any, root: Path, roles: tuple[str, ...]) -> list[dic
     """Expose canonical identity for report binding without copying source content."""
 
     rows: list[dict[str, Any]] = []
-    dag_by_path = {
-        resolve_path(str(node["path"]), root).resolve(): node
-        for node in _v2_dag_nodes(state)
-        if isinstance(node.get("path"), str)
-    }
+    dag_by_path: dict[Path, dict[str, Any]] = {}
+    for node in _v2_dag_nodes(state):
+        if not isinstance(node.get("path"), str):
+            continue
+        try:
+            dag_by_path[resolve_within_root(str(node["path"]), root, label="artifact path")] = node
+        except ValueError:
+            continue
     for role in roles:
         for candidate, path in _v2_role_entries(state, role):
-            canonical = dag_by_path.get(path.resolve(), candidate)
+            try:
+                path = resolve_within_root(path, root, label=f"review binding {role} path")
+            except ValueError:
+                continue
+            canonical = dag_by_path.get(path, candidate)
             if not path.is_file() or not isinstance(canonical.get("artifact_id"), str):
                 continue
             rows.append({
