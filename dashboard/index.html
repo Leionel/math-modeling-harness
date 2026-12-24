@@ -1265,7 +1265,7 @@
           ? `<button type="button" class="inspector-close" data-clear-selection="1"><span>${tr("关闭", "Close")}</span><kbd>Esc</kbd></button>`
           : "";
         $("inspector").innerHTML =
-          `<div class="inspector-head"><h2>${title}</h2>${closeButton}</div>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+          `<div class="inspector-head"><h2>${esc(title)}</h2>${closeButton}</div>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
         if ($("load-source"))
           $("load-source").onclick = async () => {
             const output = $("source-content");
