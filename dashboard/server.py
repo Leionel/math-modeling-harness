@@ -363,14 +363,15 @@ class Handler(BaseHTTPRequestHandler):
 def serve(project: Path, port: int, host: str = "127.0.0.1") -> int:
     allowed = os.environ.get(ALLOWED_ROOTS_ENV, "")
     roots = [Path(item).expanduser().resolve() for item in allowed.split(os.pathsep) if item.strip()]
-    if roots and project.resolve() not in roots:
+    resolved_project = project.resolve()
+    if roots and not any(mcp_server.is_within(resolved_project, root) for root in roots):
         print(
             f"refusing to serve {project}: not in {ALLOWED_ROOTS_ENV} "
             f"({allowed!r}); unset it to serve any single explicit project",
             file=sys.stderr,
         )
         return 2
-    Handler.root = project.resolve()
+    Handler.root = resolved_project
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"harness console: http://{host}:{server.server_address[1]}/  project={project}")
     try:
