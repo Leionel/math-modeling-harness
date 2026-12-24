@@ -1389,7 +1389,7 @@
           }
         }
         $("inspector").innerHTML =
-          `<h2>${title}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details><div class="shortcut-hint">${tr("快捷键：/ 搜索 · r 刷新 · Esc 清除", "Shortcuts: / search · r refresh · Esc clear")}</div>`;
+          `<h2>${esc(title)}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details><div class="shortcut-hint">${tr("快捷键：/ 搜索 · r 刷新 · Esc 清除", "Shortcuts: / search · r refresh · Esc clear")}</div>`;
         if ($("load-source"))
           $("load-source").onclick = async () => {
             const output = $("source-content");
