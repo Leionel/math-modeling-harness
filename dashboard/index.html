@@ -1322,7 +1322,7 @@
           ? `<button class="inspector-close" id="close-inspector" type="button" data-close-inspector="1" aria-label="${tr("关闭详情", "Close details")}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg><span>${tr("关闭", "Close")}</span></button>`
           : "";
         $("inspector").innerHTML =
-          `<div class="inspector-head"><h2>${title}</h2>${closeButton}</div>${body || emptyInspectorPrompt()}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+          `<div class="inspector-head"><h2>${esc(title)}</h2>${closeButton}</div>${body || emptyInspectorPrompt()}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
         if ($("load-source"))
           $("load-source").onclick = async () => {
             const output = $("source-content");
