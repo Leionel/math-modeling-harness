@@ -1,5 +1,5 @@
 ---
-name: math-modeling-skill-sion
+name: math-modeling-harness
 description: 面向 CUMCM、MCM/ICM、APMCM 等数学建模竞赛的证据与合规 Harness。用于新建或迁移比赛项目、题意与模型选型、数据/验证合同、真实运行、结果冻结、证据追溯、技术写作、确定性 QA、提交检查与不可变交付；也覆盖论文科研示意图/机制图/场景图/概念图的原生 image generation 执行与回收。普通数学题且不涉及竞赛交付链时不要使用。
 ---
 
@@ -228,17 +228,16 @@ Use `--json` for agent consumers. `status --json` and `context --json` expose th
 and its matched source scope; an unchanged ID only permits reusing the prior
 rule understanding, while Gate and contract freshness checks still run.
 
-```powershell
-python scripts/harness.py init --project C:\work\q1 --competition cumcm --preset research
-python scripts/harness.py status --project C:\work\q1 --json
-python scripts/harness.py prepare M1 --project C:\work\q1 --json
-python scripts/harness.py check M1 --project C:\work\q1 --json
-python scripts/harness.py prepare P1 --project C:\work\q1 --json
-python scripts/harness.py execute --project C:\work\q1 --stage smoke `
-  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ `
+```bash
+python scripts/harness.py init --project /path/to/q1 --competition cumcm --preset research
+python scripts/harness.py status --project /path/to/q1 --json
+python scripts/harness.py prepare M1 --project /path/to/q1 --json
+python scripts/harness.py check M1 --project /path/to/q1 --json
+python scripts/harness.py execute --project /path/to/q1 --stage smoke \
+  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ \
   -- python model.py
-python scripts/harness.py check P1 --project C:\work\q1 --json
-python scripts/harness.py submit check --project C:\work\q1 --json
+python scripts/harness.py check P1 --project /path/to/q1 --json
+python scripts/harness.py submit check --project /path/to/q1 --json
 ```
 
 The remaining specialized authoring, review, freeze, migration, and diagnostic

@@ -27,6 +27,16 @@ def _top_level_commands() -> list[str]:
     raise AssertionError("harness parser has no subcommands")
 
 
+def _prepare_stage_choices() -> set[str]:
+    for action in harness.build_parser()._actions:
+        if isinstance(action, _SubParsersAction):
+            prepare_parser = action.choices["prepare"]
+            for sub_action in prepare_parser._actions:
+                if sub_action.dest == "stage" and sub_action.choices is not None:
+                    return set(sub_action.choices)
+    raise AssertionError("harness prepare parser has no stage choices")
+
+
 class ReadmeClaimTest(unittest.TestCase):
     """The front-page counts are claims, so they are checked like claims."""
 
@@ -50,6 +60,39 @@ class ReadmeClaimTest(unittest.TestCase):
         match = re.search(r"!\[[^\]]*\]\((assets/[^)]+)\)", README)
         self.assertIsNotNone(match, "README must embed the poster from assets/")
         self.assertTrue((ROOT / match.group(1)).is_file(), match.group(1))
+
+    def test_documented_prepare_stages_are_valid(self) -> None:
+        valid_stages = _prepare_stage_choices()
+        pattern = re.compile(r"\bprepare\s+([A-Za-z0-9_-]+)\b")
+        for rel_path in ("README.md", "SKILL.md"):
+            text = (ROOT / rel_path).read_text(encoding="utf-8")
+            stages = pattern.findall(text)
+            self.assertTrue(stages, f"{rel_path} should document at least one prepare stage")
+            for stage in stages:
+                with self.subTest(file=rel_path, stage=stage):
+                    self.assertIn(stage, valid_stages)
+
+    def test_repo_metadata_and_docs_have_no_stale_names_or_personal_paths(self) -> None:
+        self.assertIn(
+            "https://github.com/Leionel/math-modeling-harness/actions/workflows/ci.yml",
+            README,
+        )
+        forbidden = (
+            "Leionel/math-model-skill",
+            "math-modeling-skill-sion",
+            "随便做做",
+        )
+        for rel_path in (
+            "README.md",
+            "SKILL.md",
+            "pyproject.toml",
+            "agents/openai.yaml",
+            "integration/dsh/README.md",
+        ):
+            text = (ROOT / rel_path).read_text(encoding="utf-8")
+            for token in forbidden:
+                with self.subTest(file=rel_path, forbidden=token):
+                    self.assertNotIn(token, text)
 
 
 if __name__ == "__main__":

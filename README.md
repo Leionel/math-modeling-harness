@@ -1,6 +1,6 @@
 # Math Modeling Evidence Harness
 
-[![harness-ci](https://github.com/Leionel/math-model-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Leionel/math-model-skill/actions/workflows/ci.yml)
+[![harness-ci](https://github.com/Leionel/math-modeling-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/Leionel/math-modeling-harness/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![schemas: 37](https://img.shields.io/badge/JSON%20schemas-37-lightgrey)](schemas)
@@ -167,21 +167,20 @@ appendix。Harness 不替用户猜题、伪造结果、上传比赛门户或把�
 
 在仓库根目录运行：
 
-```powershell
-python scripts/harness.py init `
-  --project C:\work\math-q1 `
-  --competition cumcm `
+```bash
+python scripts/harness.py init \
+  --project /path/to/math-q1 \
+  --competition cumcm \
   --preset research
 
-python scripts/harness.py status --project C:\work\math-q1 --json
-python scripts/harness.py prepare M1 --project C:\work\math-q1 --json
-python scripts/harness.py check M1 --project C:\work\math-q1 --json
-python scripts/harness.py prepare P1 --project C:\work\math-q1 --json
-python scripts/harness.py execute --project C:\work\math-q1 --stage smoke `
-  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ `
+python scripts/harness.py status --project /path/to/math-q1 --json
+python scripts/harness.py prepare M1 --project /path/to/math-q1 --json
+python scripts/harness.py check M1 --project /path/to/math-q1 --json
+python scripts/harness.py execute --project /path/to/math-q1 --stage smoke \
+  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ \
   -- python model.py
-python scripts/harness.py check P1 --project C:\work\math-q1 --json
-python scripts/harness.py submit check --project C:\work\math-q1 --json
+python scripts/harness.py check P1 --project /path/to/math-q1 --json
+python scripts/harness.py submit check --project /path/to/math-q1 --json
 ```
 
 `execute` 会捕获真实进程的 receipt；`check` 重新计算 Gate，`submit check`
@@ -195,13 +194,13 @@ freshness 仍照常检查。
 上面的循环全是可重算的事实，机器自己就能跑。只有两处必须人参与，它们不在这六类
 动作里：
 
-```powershell
+```bash
 # 记一次人工确认。需要人工 checkpoint 的 Gate 只认 --actor human 的行
-python scripts/harness.py checkpoint approve w1 --project C:\work\math-q1 `
+python scripts/harness.py checkpoint approve w1 --project /path/to/math-q1 \
   --role "队长" --decision approve
 
 # 声明这一程 agent 可以替你走多远
-python scripts/harness.py mode auto --project C:\work\math-q1 --set-by "你的名字"
+python scripts/harness.py mode auto --project /path/to/math-q1 --set-by "你的名字"
 ```
 
 `checkpoint approve` 追加一份哈希链化的决策 artifact，并在 `run_manifest` 里追加一行
@@ -397,26 +396,26 @@ blocker/high/medium finding 必须标为 `requires_external_check`。当前 revi
 你要使用现有 Math Modeling Evidence Harness 完成当前阶段的证据约束任务。
 
 固定参数：
-- HARNESS_ROOT = D:\Projects\随便做做\math-modeling-skill-sion
+- HARNESS_ROOT = <HARNESS_ROOT>   # Harness 仓库根目录的绝对路径
 - PROJECT_ROOT = 当前赛题的绝对路径
 - COMPETITION = cumcm             # 可改为 mcm_icm / apmcm
 - PRESET = research               # sprint / research / submission
 - INPUTS = 题面、附件数据及用户给定参考资料的绝对路径
 
 执行规则：
-1. 先完整读取 HARNESS_ROOT\SKILL.md，再从 references\router.md 只加载当前
+1. 先完整读取 HARNESS_ROOT/SKILL.md，再从 references/router.md 只加载当前
    Gate 需要的 reference；不要一次性加载所有材料。
 2. 所有 Harness 命令从 HARNESS_ROOT 执行，所有比赛 artifact 写入
    PROJECT_ROOT。不要把论文项目写进 Harness 仓库，也不要修改 HARNESS_ROOT
    的代码、schema 或测试。
 3. 先显式切换到 Harness 根目录：
-   Set-Location "HARNESS_ROOT"
-   若 "PROJECT_ROOT\run_manifest.json" 与 "PROJECT_ROOT\.harness\state\run_manifest.json"
+   cd "<HARNESS_ROOT>"
+   若 "PROJECT_ROOT/run_manifest.json" 与 "PROJECT_ROOT/.harness/state/run_manifest.json"
    都不存在，先运行：
-   python scripts\harness.py init --project "PROJECT_ROOT" --competition COMPETITION --preset PRESET --json
+   python scripts/harness.py init --project "PROJECT_ROOT" --competition COMPETITION --preset PRESET --json
    然后始终运行：
-   python scripts\harness.py doctor --project "PROJECT_ROOT" --offline --json
-   python scripts\harness.py status --project "PROJECT_ROOT" --json
+   python scripts/harness.py doctor --project "PROJECT_ROOT" --offline --json
+   python scripts/harness.py status --project "PROJECT_ROOT" --json
    已初始化项目的 doctor/status 非零表示真实阻断；不要吞掉退出码。若需迁移旧
    v2 control state，必须先运行不带 `--apply` 的迁移计划，再取得明确授权执行。
 4. 只执行当前阶段 Prompt 指定的 Gate 区间，并保持
