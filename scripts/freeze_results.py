@@ -148,7 +148,7 @@ def inspect_validation_reports(
         rows = expected["obligations"]
         report_ref = {"path": rel_path(path, root), "sha256": sha256_file(path)}
         snapshots.append(report_ref)
-        for index, row in enumerate(rows):
+        for row in rows:
             obligation_id = row.get("obligation_id")
             if obligation_id in verdicts:
                 raise ValueError(f"validation obligation appears in more than one report: {obligation_id}")

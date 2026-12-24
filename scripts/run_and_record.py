@@ -364,7 +364,7 @@ def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, ar
     stderr_path.write_text(stderr, encoding="utf-8")
     missing_outputs: list[str] = []
     output_refs: list[dict[str, Any]] = []
-    for path, existed_before in output_targets:
+    for path, _existed_before in output_targets:
         digest = sha256_file(path) if hash_io and path.is_file() else None
         output_refs.append(_v2_ref(path, root, role="run_output", digest=digest, critical=hash_io))
         if not path.is_file():
