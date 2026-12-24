@@ -62,6 +62,8 @@ from gate_order import GATE_ORDER  # noqa: E402
 
 
 PRESETS = ("sprint", "research", "submission")
+AI_STAGES = ("analysis", "modeling", "coding", "experiments", "writing", "review", "submission", "other")
+LATEX_ENGINES = ("xelatex", "lualatex", "pdflatex")
 
 
 def _json(value: Any) -> str:
@@ -433,34 +435,118 @@ def _run(args: argparse.Namespace) -> int:
     return _dispatch(command, root)
 
 
+def _load_optional_runtime_state(root: Path, manifest_arg: str | None = None) -> tuple[Path | None, Any]:
+    manifest_path = _manifest_path(root, manifest_arg)
+    if not manifest_path.is_file():
+        return (manifest_path if manifest_arg else None), None
+    raw = load_structured(manifest_path)
+    if isinstance(raw, Mapping) and raw.get("schema_version") == "2.0":
+        return manifest_path, load_runtime_state(manifest_path, project_root=root, allow_legacy=False)
+    return manifest_path, None
+
+
+def _infer_selected_receipt(state: Any) -> str | None:
+    index_path = state.root_path("run_index")
+    if index_path is None or not index_path.is_file():
+        return None
+    index = load_structured(index_path)
+    if not isinstance(index, Mapping) or index.get("schema_version") != "2.0":
+        return None
+    rows = index.get("receipts")
+    if not isinstance(rows, list):
+        return None
+    selected = [
+        row for row in rows
+        if isinstance(row, Mapping) and row.get("selected") is True and isinstance(row.get("receipt_path"), str)
+    ]
+    return str(selected[0]["receipt_path"]) if len(selected) == 1 else None
+
+
 def _freeze(args: argparse.Namespace) -> int:
     root = _project(args)
-    if args.kind == "submission":
-        required = (args.run_manifest, args.s1_report, args.paper, args.deadline, args.timezone, args.output)
+    sub_kind = getattr(args, "freeze_kind", None)
+    flag_kind = getattr(args, "kind", None)
+    if sub_kind and flag_kind and sub_kind != flag_kind:
+        raise ValueError(f"conflicting freeze modes: subcommand {sub_kind!r} vs --kind {flag_kind!r}")
+    kind = sub_kind or flag_kind or "results"
+
+    manifest_opt = getattr(args, "manifest", None)
+    run_manifest_opt = getattr(args, "run_manifest", None)
+    if (
+        manifest_opt
+        and run_manifest_opt
+        and resolve_path(manifest_opt, root).resolve() != resolve_path(run_manifest_opt, root).resolve()
+    ):
+        raise ValueError("--manifest and --run-manifest point to different files; provide only one")
+    explicit_manifest = manifest_opt or run_manifest_opt
+    manifest_path, state = _load_optional_runtime_state(root, explicit_manifest)
+
+    if kind == "submission":
+        run_manifest = explicit_manifest or (rel_path(manifest_path, root) if manifest_path is not None else None)
+        output = args.output
+        if output is None:
+            submission_root = state.root_path("submission_manifest") if state is not None else None
+            output = rel_path(submission_root, root) if submission_root is not None else "submission/final/submission_manifest.json"
+        required = (run_manifest, args.s1_report, args.paper, args.deadline, args.timezone, output)
         if any(value is None for value in required):
-            raise ValueError("submission freeze requires --run-manifest, --s1-report, --paper, --deadline, --timezone, and --output")
-        command = [sys.executable, str(SCRIPT_DIR / "freeze_submission.py"), "--run-manifest", args.run_manifest, "--s1-report", args.s1_report, "--paper", args.paper, "--deadline", args.deadline, "--timezone", args.timezone, "--output", args.output, "--project-root", str(root)]
+            raise ValueError("submission freeze requires --manifest (or --run-manifest), --s1-report, --paper, --deadline, --timezone, and --output")
+        command = [
+            sys.executable, str(SCRIPT_DIR / "freeze_submission.py"),
+            "--run-manifest", str(run_manifest), "--s1-report", args.s1_report,
+            "--paper", args.paper, "--deadline", args.deadline,
+            "--timezone", args.timezone, "--output", output, "--project-root", str(root),
+        ]
         for path in args.support:
             command.extend(["--support", path])
         if args.ai_disclosure:
             command.extend(["--ai-disclosure", args.ai_disclosure])
     else:
-        required = (args.source, args.output, args.run_id, args.model_contract)
+        run_id = args.run_id or (state.run_id if state is not None and state.run_id else None)
+        if run_id is None and manifest_path is not None and manifest_path.is_file():
+            raw_manifest = load_structured(manifest_path)
+            if isinstance(raw_manifest, Mapping) and isinstance(raw_manifest.get("run_id"), str) and raw_manifest["run_id"]:
+                run_id = raw_manifest["run_id"]
+        model_contract = args.model_contract
+        if model_contract is None:
+            if state is not None:
+                mc_path = state.root_path("model_contract")
+                if mc_path is not None:
+                    model_contract = rel_path(mc_path, root)
+            if model_contract is None:
+                for candidate in (root / ".harness" / "contracts" / "model_contract.json", root / "model_contract.json"):
+                    if candidate.is_file():
+                        model_contract = rel_path(candidate, root)
+                        break
+        output = args.output or ".harness/results/frozen_results.json"
+        manifest_value = explicit_manifest or (rel_path(manifest_path, root) if state is not None and manifest_path is not None else None)
+        receipt_value = args.receipt or (_infer_selected_receipt(state) if state is not None else None)
+        required = (args.source, output, run_id, model_contract)
         if any(value is None for value in required) or not args.code or not args.validation:
             raise ValueError("result freeze requires --source, --output, --run-id, --model-contract, --code, and --validation")
-        command = [sys.executable, str(SCRIPT_DIR / "freeze_results.py"), "--source", args.source, "--output", args.output, "--run-id", args.run_id, "--model-contract", args.model_contract, "--project-root", str(root)]
+        command = [
+            sys.executable, str(SCRIPT_DIR / "freeze_results.py"),
+            "--source", args.source, "--output", output,
+            "--run-id", str(run_id), "--model-contract", str(model_contract),
+            "--project-root", str(root),
+        ]
         for path in args.code:
             command.extend(["--code", path])
         for path in args.validation:
             command.extend(["--validation", path])
         for path in args.input:
             command.extend(["--input", path])
-        for key in ("manifest", "receipt", "selected_receipt", "freeze_receipt", "run_index", "command"):
+        if manifest_value:
+            command.extend(["--manifest", manifest_value])
+        if receipt_value:
+            command.extend(["--receipt", receipt_value])
+        for key in ("selected_receipt", "freeze_receipt", "run_index", "command"):
             value = getattr(args, key, None)
             if value:
                 command.extend([f"--{key.replace('_', '-')}", value])
         if args.integrity_mode:
             command.extend(["--integrity-mode", args.integrity_mode])
+        if getattr(args, "force", False):
+            command.append("--force")
     return _dispatch(command, root)
 
 
@@ -486,14 +572,35 @@ def _ai(args: argparse.Namespace) -> int:
         rows = manifest.get("ai_usage", [])
         if not isinstance(rows, list):
             raise ValueError("run_manifest.ai_usage must be an array")
+        records = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            verification = row.get("verification") if isinstance(row.get("verification"), Mapping) else {}
+            v_status = verification.get("status")
+            records.append({
+                "usage_id": row.get("usage_id"),
+                "tool_name": row.get("tool_name"),
+                "model": row.get("model"),
+                "stage": row.get("stage"),
+                "verification_status": v_status,
+                "verification": {"status": v_status},
+            })
         result = {
             "ok": True,
             "ai_usage_state": resolve_ai_usage_state(manifest),
             "record_count": len(rows),
             "declared": "ai_usage_state" in manifest,
             "declaration": manifest.get("ai_usage_declaration"),
+            "records": records,
         }
-        _emit(result, machine=args.json, human=f"AI usage: {result['ai_usage_state']} ({len(rows)} records)")
+        human_lines = [f"AI usage: {result['ai_usage_state']} ({len(rows)} records)"]
+        for rec in records:
+            human_lines.append(
+                f"  - {rec['usage_id']} | {rec['tool_name']} ({rec['model']}) | "
+                f"stage={rec['stage']} | verification={rec['verification_status']}"
+            )
+        _emit(result, machine=args.json, human="\n".join(human_lines))
         return 0
     with exclusive_path_lock(manifest_path):
         state = load_runtime_state(manifest_path, project_root=root, allow_legacy=False)
@@ -540,34 +647,88 @@ def _ai(args: argparse.Namespace) -> int:
             result = {"ok": True, "ai_usage_state": "none", "manifest": rel_path(manifest_path, root), "ledger": _refresh_ai_ledger(root, manifest_path)}
             _emit(result, machine=args.json, human="AI usage explicitly declared: none")
             return 0
-        record_path = resolve_path(args.interaction_record, root).resolve()
-        if not record_path.is_file():
-            raise ValueError(f"interaction record does not exist: {record_path}")
-        try:
-            record_path.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("interaction record must be inside the project root for portable audit evidence") from exc
-        used_at = args.used_at or datetime.now(timezone.utc).isoformat()
-        checked_at = args.checked_at or datetime.now(timezone.utc).isoformat()
-        usage_id = args.usage_id or f"AI-{uuid.uuid4().hex[:12].upper()}"
+        file_payload: dict[str, Any] = {}
+        if getattr(args, "from_file", None):
+            candidate = Path(args.from_file)
+            source_path = candidate.resolve() if candidate.is_file() else resolve_path(args.from_file, root).resolve()
+            if not source_path.is_file():
+                raise ValueError(f"AI record payload file does not exist: {source_path}")
+            loaded = load_structured(source_path)
+            if not isinstance(loaded, Mapping):
+                raise ValueError("AI record payload file must be a JSON or YAML object")
+            for key, value in loaded.items():
+                if isinstance(key, str):
+                    file_payload[key.replace("-", "_")] = value
+
+        def _field(name: str) -> Any:
+            cli_val = getattr(args, name, None)
+            return cli_val if cli_val is not None else file_payload.get(name)
+
+        required_fields = (
+            "tool_name", "model", "provider", "stage", "purpose",
+            "prompt_summary", "output_use", "human_changes",
+            "checked_by_role", "verification_method",
+        )
+        values = {name: _field(name) for name in required_fields}
+        missing = [
+            f"--{name.replace('_', '-')}"
+            for name, val in values.items()
+            if not isinstance(val, str) or not val.strip()
+        ]
+        interaction_record = _field("interaction_record")
+        interaction_text = _field("interaction_text")
+        if interaction_record is not None and interaction_text is not None:
+            raise ValueError("specify either --interaction-record or --interaction-text, not both")
+        if interaction_record is None and interaction_text is None:
+            missing.append("--interaction-record (or --interaction-text)")
+        if missing:
+            raise ValueError(f"ai record missing required field(s): {', '.join(missing)}")
+        if values["stage"] not in AI_STAGES:
+            raise ValueError(f"invalid AI stage {values['stage']!r}; expected one of: {', '.join(AI_STAGES)}")
+
+        used_at = _field("used_at") or datetime.now(timezone.utc).isoformat()
+        checked_at = _field("checked_at") or datetime.now(timezone.utc).isoformat()
+        usage_id = _field("usage_id") or f"AI-{uuid.uuid4().hex[:12].upper()}"
         if any(isinstance(row, Mapping) and row.get("usage_id") == usage_id for row in rows):
             raise ValueError(f"duplicate AI usage_id: {usage_id}")
+
+        if interaction_text is not None:
+            if not isinstance(interaction_text, str) or not interaction_text.strip():
+                raise ValueError("--interaction-text must be a non-empty string")
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(usage_id)).strip("-") or "interaction"
+            interactions_dir = root / ".harness" / "ai_interactions"
+            interactions_dir.mkdir(parents=True, exist_ok=True)
+            record_path = (interactions_dir / f"{safe_id}.md").resolve()
+            try:
+                record_path.relative_to(root)
+            except ValueError as exc:
+                raise ValueError("interaction record must be inside the project root for portable audit evidence") from exc
+            record_path.write_text(interaction_text.rstrip() + "\n", encoding="utf-8")
+        else:
+            record_path = resolve_path(str(interaction_record), root).resolve()
+            if not record_path.is_file():
+                raise ValueError(f"interaction record does not exist: {record_path}")
+            try:
+                record_path.relative_to(root)
+            except ValueError as exc:
+                raise ValueError("interaction record must be inside the project root for portable audit evidence") from exc
+
         record = {
             "usage_id": usage_id,
-            "tool_name": args.tool_name,
-            "model": args.model,
-            "provider": args.provider,
+            "tool_name": values["tool_name"],
+            "model": values["model"],
+            "provider": values["provider"],
             "used_at": used_at,
-            "stage": args.stage,
-            "purpose": args.purpose,
-            "prompt_summary": args.prompt_summary,
-            "output_use": args.output_use,
-            "human_changes": args.human_changes,
+            "stage": values["stage"],
+            "purpose": values["purpose"],
+            "prompt_summary": values["prompt_summary"],
+            "output_use": values["output_use"],
+            "human_changes": values["human_changes"],
             "interaction_record": {"path": rel_path(record_path, root), "sha256": sha256_file(record_path)},
             "verification": {
                 "status": "verified",
-                "checked_by_role": args.checked_by_role,
-                "method": args.verification_method,
+                "checked_by_role": values["checked_by_role"],
+                "method": values["verification_method"],
                 "checked_at": checked_at,
             },
         }
@@ -776,8 +937,93 @@ def _solve(args: argparse.Namespace) -> int:
     return _run(run_args)
 
 
+def _infer_paper_engine(state: Any, template_doc: Mapping[str, Any] | None) -> str:
+    preferred = "xelatex"
+    if state is not None and isinstance(state.profile, Mapping):
+        default_engine = state.profile.get("default_engine")
+        if isinstance(default_engine, str) and default_engine in LATEX_ENGINES:
+            preferred = default_engine
+        else:
+            competition = state.profile.get("competition") if isinstance(state.profile.get("competition"), Mapping) else {}
+            family = str(competition.get("family") or "").casefold()
+            language = str(competition.get("language") or "").casefold()
+            if "mcm" in family or language.startswith("en"):
+                preferred = "pdflatex"
+    if isinstance(template_doc, Mapping):
+        allowed = [str(item) for item in template_doc.get("allowed_engines", []) if str(item) in LATEX_ENGINES]
+        if allowed:
+            return preferred if preferred in allowed else allowed[0]
+    return preferred
+
+
+def _paper_build(args: argparse.Namespace, root: Path) -> int:
+    _, state = _load_optional_runtime_state(root, args.manifest)
+    source_root = args.source_root or ("paper" if (root / "paper").is_dir() else ".")
+    source_root_path = resolve_path(source_root, root).resolve()
+
+    template_contract = args.template_contract
+    if template_contract is None:
+        for candidate in (
+            source_root_path / "template_contract.json",
+            root / ".harness" / "contracts" / "template_contract.json",
+            root / "template_contract.json",
+        ):
+            if candidate.is_file():
+                template_contract = rel_path(candidate, root)
+                break
+
+    template_doc: Mapping[str, Any] | None = None
+    if template_contract:
+        contract_path = resolve_path(template_contract, root).resolve()
+        if contract_path.is_file():
+            try:
+                loaded = load_structured(contract_path)
+                if isinstance(loaded, Mapping):
+                    template_doc = loaded
+            except (OSError, ValueError, TypeError):
+                template_doc = None
+
+    entrypoint = args.entrypoint
+    if entrypoint is None:
+        if isinstance(template_doc, Mapping) and isinstance(template_doc.get("entrypoint"), str) and template_doc["entrypoint"].strip():
+            entrypoint = template_doc["entrypoint"].strip()
+        else:
+            entrypoint = "main.tex"
+
+    engine = args.engine or _infer_paper_engine(state, template_doc)
+    integrity_mode = args.integrity_mode
+    if integrity_mode is None:
+        if state is not None:
+            integrity_mode = {"sprint": "dev", "research": "research", "submission": "submission"}.get(state.preset, "research")
+        else:
+            integrity_mode = "research"
+
+    output = args.output or rel_path(source_root_path / Path(entrypoint).with_suffix(".pdf"), root)
+    receipt = args.receipt or ".harness/receipts/paper_build_receipt.json"
+
+    command = [
+        sys.executable, str(SCRIPT_DIR / "latex" / "safe_build.py"),
+        "--source-root", source_root,
+        "--entrypoint", entrypoint,
+        "--output", output,
+        "--receipt", receipt,
+        "--engine", engine,
+        "--integrity-mode", integrity_mode,
+        "--project-root", str(root),
+    ]
+    if template_contract:
+        command.extend(["--template-contract", template_contract])
+    if args.timeout_seconds is not None:
+        command.extend(["--timeout-seconds", str(args.timeout_seconds)])
+    if args.force:
+        command.append("--force")
+    return _dispatch(command, root)
+
+
 def _paper(args: argparse.Namespace) -> int:
     root = _project(args)
+    if args.paper_action == "build":
+        return _paper_build(args, root)
     if args.paper_action == "audit":
         result = audit_paper(
             root, tex=args.tex, pdf=args.pdf, log=args.log,
@@ -1283,7 +1529,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     freeze = sub.add_parser("freeze", help="dispatch existing result/submission freeze")
     _add_common(freeze)
-    freeze.add_argument("--kind", choices=("results", "submission"), default="results")
+    freeze.add_argument("--kind", choices=("results", "submission"), default=None)
     freeze.add_argument("--source")
     freeze.add_argument("--output")
     freeze.add_argument("--run-id")
@@ -1298,6 +1544,7 @@ def build_parser() -> argparse.ArgumentParser:
     freeze.add_argument("--run-index")
     freeze.add_argument("--command")
     freeze.add_argument("--integrity-mode", choices=PRESETS)
+    freeze.add_argument("--force", action="store_true")
     freeze.add_argument("--run-manifest")
     freeze.add_argument("--s1-report")
     freeze.add_argument("--paper")
@@ -1306,6 +1553,42 @@ def build_parser() -> argparse.ArgumentParser:
     freeze.add_argument("--deadline")
     freeze.add_argument("--timezone")
     freeze.set_defaults(handler=_freeze)
+
+    freeze_sub = freeze.add_subparsers(dest="freeze_kind", required=False)
+
+    freeze_results = freeze_sub.add_parser("results", help="freeze validated results via freeze_results.py")
+    freeze_results.add_argument("--project", default=argparse.SUPPRESS, help="project root")
+    freeze_results.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+    freeze_results.add_argument("--manifest", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--source", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--output", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--run-id", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--model-contract", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--code", action="append", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--validation", action="append", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--input", action="append", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--receipt", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--selected-receipt", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--freeze-receipt", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--run-index", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--command", default=argparse.SUPPRESS)
+    freeze_results.add_argument("--integrity-mode", choices=PRESETS, default=argparse.SUPPRESS)
+    freeze_results.add_argument("--force", action="store_true", default=argparse.SUPPRESS)
+    freeze_results.set_defaults(handler=_freeze)
+
+    freeze_submission = freeze_sub.add_parser("submission", help="freeze the immutable F1 submission package via freeze_submission.py")
+    freeze_submission.add_argument("--project", default=argparse.SUPPRESS, help="project root")
+    freeze_submission.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+    freeze_submission.add_argument("--manifest", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--run-manifest", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--s1-report", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--paper", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--support", action="append", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--ai-disclosure", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--deadline", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--timezone", default=argparse.SUPPRESS)
+    freeze_submission.add_argument("--output", default=argparse.SUPPRESS)
+    freeze_submission.set_defaults(handler=_freeze)
 
     prepare = sub.add_parser("prepare", help="render deterministic human-facing projections without changing Gate truth")
     _add_common(prepare)
@@ -1381,6 +1664,20 @@ def build_parser() -> argparse.ArgumentParser:
     paper_audit.add_argument("--plan", help="compiled paper plan for draft alignment")
     paper_audit.add_argument("--build-receipt", help="existing safe-build receipt for source/PDF binding")
     paper_audit.set_defaults(handler=_paper)
+
+    paper_build = paper_sub.add_parser("build", help="compile the LaTeX paper via scripts/latex/safe_build.py with inferred defaults")
+    _add_common(paper_build)
+    paper_build.add_argument("--manifest", default=None)
+    paper_build.add_argument("--source-root", help="project-relative LaTeX source directory; defaults to paper")
+    paper_build.add_argument("--entrypoint", help="source-root-relative .tex entrypoint; defaults to template contract or main.tex")
+    paper_build.add_argument("--output", help="project-relative PDF output path")
+    paper_build.add_argument("--receipt", help="project-relative build receipt path")
+    paper_build.add_argument("--engine", choices=LATEX_ENGINES, help="LaTeX engine; inferred from template contract or profile when omitted")
+    paper_build.add_argument("--integrity-mode", choices=("dev", "research", "submission"), help="build integrity mode; inferred from manifest preset when omitted")
+    paper_build.add_argument("--template-contract", help="project-relative template_contract.json path")
+    paper_build.add_argument("--timeout-seconds", type=int, help="LaTeX compile timeout in seconds")
+    paper_build.add_argument("--force", action="store_true", help="overwrite existing output PDF, log, and build receipt")
+    paper_build.set_defaults(handler=_paper)
 
     paper_section = paper_sub.add_parser("section", help="create a flexible section-local authoring surface")
     paper_section_sub = paper_section.add_subparsers(dest="paper_section_action", required=True)
@@ -1479,18 +1776,20 @@ def build_parser() -> argparse.ArgumentParser:
     ai_record = ai_sub.add_parser("record", help="append one externally auditable AI-use record")
     _add_common(ai_record)
     ai_record.add_argument("--manifest", default=None)
+    ai_record.add_argument("--from-file", help="load AI record fields from a JSON or YAML file; CLI flags override file values")
     ai_record.add_argument("--usage-id")
-    ai_record.add_argument("--tool-name", required=True)
-    ai_record.add_argument("--model", required=True)
-    ai_record.add_argument("--provider", required=True)
-    ai_record.add_argument("--stage", required=True, choices=("analysis", "modeling", "coding", "experiments", "writing", "review", "submission", "other"))
-    ai_record.add_argument("--purpose", required=True)
-    ai_record.add_argument("--prompt-summary", required=True)
-    ai_record.add_argument("--output-use", required=True)
-    ai_record.add_argument("--human-changes", required=True)
-    ai_record.add_argument("--interaction-record", required=True)
-    ai_record.add_argument("--checked-by-role", required=True)
-    ai_record.add_argument("--verification-method", required=True)
+    ai_record.add_argument("--tool-name")
+    ai_record.add_argument("--model")
+    ai_record.add_argument("--provider")
+    ai_record.add_argument("--stage", choices=AI_STAGES)
+    ai_record.add_argument("--purpose")
+    ai_record.add_argument("--prompt-summary")
+    ai_record.add_argument("--output-use")
+    ai_record.add_argument("--human-changes")
+    ai_record.add_argument("--interaction-record")
+    ai_record.add_argument("--interaction-text", help="inline interaction record saved inside .harness/ai_interactions/")
+    ai_record.add_argument("--checked-by-role")
+    ai_record.add_argument("--verification-method")
     ai_record.add_argument("--used-at")
     ai_record.add_argument("--checked-at")
     ai_record.set_defaults(handler=_ai)
