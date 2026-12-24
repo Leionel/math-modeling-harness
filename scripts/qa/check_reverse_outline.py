@@ -27,7 +27,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import load_structured, rel_path, resolve_path  # noqa: E402
-from qa.check_writer_package import CJK_CHAR_RE, WORD_RE, _load_tex_tree  # noqa: E402
+from qa.check_writer_package import WORD_RE, _load_tex_tree, anchor_spans, count_words  # noqa: E402
 
 # Repetition sweep windows: CJK runs of 12+ chars and English runs of 8+ words
 # repeated across distinct anchor spans are flagged for human compression.
@@ -48,41 +48,6 @@ def _first_sentence(text: str, limit: int = 120) -> str:
     parts = [part for part in _SENTENCE_SPLIT_RE.split(stripped) if part.strip()]
     sentence = parts[0].strip() if parts else stripped
     return sentence[:limit]
-
-
-def _count_words(text: str) -> int:
-    return len(WORD_RE.findall(text)) + len(CJK_CHAR_RE.findall(text))
-
-
-def _anchor_spans(draft: str, anchors: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Locate each anchor span in document order, mirroring first-draft coverage."""
-
-    folded = draft.casefold()
-    cursor = 0
-    spans: list[dict[str, Any]] = []
-    positions: list[tuple[int, int] | None] = []
-    for anchor in anchors:
-        patterns = [pattern for pattern in anchor.get("patterns", []) if isinstance(pattern, str) and pattern]
-        candidate = next(
-            (
-                (folded.find(pattern.casefold(), cursor), len(pattern))
-                for pattern in patterns
-                if folded.find(pattern.casefold(), cursor) >= 0
-            ),
-            None,
-        )
-        positions.append(candidate)
-        if candidate is not None:
-            cursor = candidate[0] + candidate[1]
-    for index, anchor in enumerate(anchors):
-        match = positions[index]
-        if match is None:
-            spans.append({**anchor, "position": None, "content": ""})
-            continue
-        next_positions = [row[0] for row in positions[index + 1:] if row is not None]
-        end = min(next_positions) if next_positions else len(draft)
-        spans.append({**anchor, "position": match[0], "content": draft[match[0] + match[1]:end]})
-    return spans
 
 
 def _prose_paragraphs(draft: str) -> list[dict[str, Any]]:
@@ -161,7 +126,7 @@ def _map_outline_rows(
                 "section_thesis": section.get("purpose"),
                 "central_thesis": central_text,
                 "topic_sentence": _first_sentence(content),
-                "words": _count_words(content),
+                "words": count_words(content),
                 "mapping_status": "mapped" if mapped else "unmapped",
                 "action": "retain" if mapped else "locate anchor, then retain/move or add evidence",
             })
@@ -180,7 +145,7 @@ def _map_outline_rows(
             continue
         unmapped.append({
             "topic_sentence": _first_sentence(paragraph["content"]),
-            "words": _count_words(paragraph["content"]),
+            "words": count_words(paragraph["content"]),
             "mapping_status": "unmapped",
             "action": "delete, move to an existing argument unit, or add the evidence needed to keep it",
         })
@@ -261,7 +226,7 @@ def main() -> int:
         }, ensure_ascii=False, indent=2))
         return 1
 
-    spans = _anchor_spans(draft, anchors)
+    spans = anchor_spans(draft, anchors)
     for span in spans:
         if span.get("position") is None:
             errors.append(f"anchor {span.get('anchor_id')} (unit {span.get('unit_id')}) cannot be located in the draft")

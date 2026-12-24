@@ -15,7 +15,6 @@ record when an explicitly declared AI backend is actually invoked.  Review repor
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -40,14 +39,14 @@ from qa.tex_source import load_tex_source  # noqa: E402
 try:  # Package import in tests versus direct script execution.
     from qa.review_evidence import (  # type: ignore  # noqa: E402
         REVIEW_DIR, REVIEW_MODE_LEVEL, evaluate_w2_review, required_perspectives,
-        review_freshness, summarize_review, validate_bundle_boundary,
+        review_freshness, safe_run_component, summarize_review, validate_bundle_boundary,
         validate_execution_binding, validate_review_report,
         _reverse_outline_excerpt, _writing_spine_excerpt,
     )
 except ModuleNotFoundError:  # pragma: no cover - direct CLI path
     from review_evidence import (  # type: ignore  # noqa: E402
         REVIEW_DIR, REVIEW_MODE_LEVEL, evaluate_w2_review, required_perspectives,
-        review_freshness, summarize_review, validate_bundle_boundary,
+        review_freshness, safe_run_component, summarize_review, validate_bundle_boundary,
         validate_execution_binding, validate_review_report,
         _reverse_outline_excerpt, _writing_spine_excerpt,
     )
@@ -71,16 +70,6 @@ def _now() -> str:
     # Microseconds prevent two fast review runs from overwriting the same
     # generated-evidence path on filesystems with coarse timestamp handling.
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-
-
-def _safe_run_component(run_id: str) -> str:
-    """Encode a logical run id as one collision-resistant path component."""
-
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", run_id).strip(".") or "run"
-    if cleaned != run_id:
-        suffix = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
-        cleaned = f"{cleaned[:48]}-{suffix}"
-    return cleaned[:64]
 
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -132,7 +121,7 @@ def build_bundle(
     *,
     focus_section: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    bundle_dir = root / REVIEW_DIR / "bundle" / f"{_safe_run_component(state.run_id)}-{ts}"
+    bundle_dir = root / REVIEW_DIR / "bundle" / f"{safe_run_component(state.run_id)}-{ts}"
     bundle_dir.mkdir(parents=True, exist_ok=True)
     files: list[dict[str, Any]] = []
     dag_by_path = {
@@ -977,7 +966,7 @@ def main() -> int:
         pending: list[str] = []
         for step_index, perspective in enumerate(perspectives, start=3):
             progress(f"[{step_index}/{total_steps}] Running {perspective}...")
-            report_path = root / REVIEW_DIR / f"{perspective}-{_safe_run_component(state.run_id)}-{ts}.json"
+            report_path = root / REVIEW_DIR / f"{perspective}-{safe_run_component(state.run_id)}-{ts}.json"
             if args.backend_cmd:
                 ok, execution = run_backend_reviewer(
                     state, root, args.backend_cmd, perspective, bundle_manifest_path, report_path, review_mode,

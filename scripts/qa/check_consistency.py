@@ -20,6 +20,7 @@ from qa.presentation_semantics import (  # noqa: E402
     evaluate_required_answer_coverage,
     evaluate_terminology_consistency,
 )
+from qa.reader_integrity import paths_match  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 from qa.tex_source import read_visible_text  # noqa: E402
 
@@ -808,30 +809,10 @@ def main() -> int:
                 planned_render_roots[fig_id] = candidates
                 registered.update(candidates)
 
-            def _path_variants(raw: str) -> set[str]:
-                normalized = raw.replace("\\", "/").casefold()
-                while normalized.startswith("./"):
-                    normalized = normalized[2:]
-                variants = {normalized}
-                if Path(normalized).suffix in {".png", ".pdf", ".jpg", ".jpeg", ".eps", ".svg"}:
-                    variants.add(normalized.rsplit(".", 1)[0])
-                return variants
-
-            def _suffix_matches(left: str, right: str) -> bool:
-                for left_variant in _path_variants(left):
-                    for right_variant in _path_variants(right):
-                        if (
-                            left_variant == right_variant
-                            or left_variant.endswith("/" + right_variant)
-                            or right_variant.endswith("/" + left_variant)
-                        ):
-                            return True
-                return False
-
             def _matches_any_registered(image_path: str) -> bool:
                 if image_path in registered:
                     return True
-                return any(_suffix_matches(image_path, cand) for cand in registered)
+                return any(paths_match(image_path, cand) for cand in registered)
 
             digest_by_path: dict[str, str] = {}
             for node in dag_nodes.values():
@@ -858,7 +839,7 @@ def main() -> int:
                 matching_digests = [
                     (cand_path, cand_digest)
                     for cand_path, cand_digest in digest_by_path.items()
-                    if _suffix_matches(image_path, cand_path)
+                    if paths_match(image_path, cand_path)
                 ]
                 if not matching_digests:
                     warnings.append(
@@ -898,7 +879,7 @@ def main() -> int:
                 if not candidates:
                     continue
                 if not any(
-                    image_path in candidates or any(_suffix_matches(image_path, cand) for cand in candidates)
+                    image_path in candidates or any(paths_match(image_path, cand) for cand in candidates)
                     for image_path, _ in collected
                 ):
                     warnings.append(

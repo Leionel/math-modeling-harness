@@ -26,11 +26,12 @@ sys.path.insert(0, str(SCRIPTS))
 from qa.review_evidence import (  # noqa: E402
     evaluate_w2_review,
     required_perspectives,
+    safe_run_component,
     summarize_review,
     validate_bundle_boundary,
     validate_review_report,
 )
-from qa.run_review import _safe_run_component, register_review_report  # noqa: E402
+from qa.run_review import register_review_report  # noqa: E402
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 
 
@@ -222,7 +223,7 @@ class ReviewExecutionTest(unittest.TestCase):
         return finding
 
     def test_run_id_is_encoded_as_one_safe_path_component(self) -> None:
-        component = _safe_run_component("../国赛/run-1")
+        component = safe_run_component("../国赛/run-1")
         self.assertNotIn("/", component)
         self.assertNotIn("\\", component)
         self.assertNotIn("..", component)

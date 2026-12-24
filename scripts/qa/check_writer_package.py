@@ -8,6 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
@@ -44,6 +45,45 @@ def _strip_invisible_comments(text: str) -> str:
 def _load_tex_tree(path: Path, project_root: Path | None = None) -> str:
     """Expand the same project-contained source used by the other paper checks."""
     return load_tex_source(path, project_root or path.parent).text
+
+
+def count_words(text: str) -> int:
+    """Count Latin/numeric word tokens plus individual CJK characters."""
+    return len(WORD_RE.findall(text)) + len(CJK_CHAR_RE.findall(text))
+
+
+def anchor_spans(draft: str, anchors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Locate each anchor span in document order using a monotonic cursor."""
+    folded = draft.casefold()
+    cursor = 0
+    spans: list[dict[str, Any]] = []
+    positions: list[tuple[int, int] | None] = []
+    for anchor in anchors:
+        patterns = [pattern for pattern in anchor.get("patterns", []) if isinstance(pattern, str) and pattern]
+        # Patterns are ordered from the canonical section heading
+        # to fallbacks. Select the first matching pattern so a
+        # repeated result value in the abstract cannot steal the
+        # body span for this argument unit.
+        candidate = next(
+            (
+                (folded.find(pattern.casefold(), cursor), len(pattern))
+                for pattern in patterns
+                if folded.find(pattern.casefold(), cursor) >= 0
+            ),
+            None,
+        )
+        positions.append(candidate)
+        if candidate is not None:
+            cursor = candidate[0] + candidate[1]
+    for index, anchor in enumerate(anchors):
+        match = positions[index]
+        if match is None:
+            spans.append({**anchor, "position": None, "content": ""})
+            continue
+        next_positions = [row[0] for row in positions[index + 1:] if row is not None]
+        end = min(next_positions) if next_positions else len(draft)
+        spans.append({**anchor, "position": match[0], "content": draft[match[0] + match[1]:end]})
+    return spans
 
 
 def _strength_marker_is_qualified(text: str, marker: str) -> bool:
@@ -159,44 +199,20 @@ def main() -> int:
             if coverage.get("status") not in {"planned", "verified"} or not anchors:
                 errors.append("writer_package.draft_coverage must contain planned or verified anchors")
             else:
-                folded_draft = coverage_draft.casefold()
-                matches: list[tuple[int, int] | None] = []
-                cursor = 0
-                for anchor in anchors:
-                    patterns = [pattern for pattern in anchor.get("patterns", []) if isinstance(pattern, str) and pattern]
-                    # Patterns are ordered from the canonical section heading
-                    # to fallbacks. Select the first matching pattern so a
-                    # repeated result value in the abstract cannot steal the
-                    # body span for this argument unit.
-                    candidate = next(
-                        (
-                            (folded_draft.find(pattern.casefold(), cursor), len(pattern))
-                            for pattern in patterns
-                            if folded_draft.find(pattern.casefold(), cursor) >= 0
-                        ),
-                        None,
-                    )
-                    if candidate is None:
+                spans = anchor_spans(coverage_draft, anchors)
+                for span in spans:
+                    if span.get("position") is None:
                         errors.append(
-                            f"draft is missing first-draft anchor {anchor.get('anchor_id')} for unit {anchor.get('unit_id')}"
+                            f"draft is missing first-draft anchor {span.get('anchor_id')} for unit {span.get('unit_id')}"
                         )
-                        matches.append(None)
+                for span in spans:
+                    if span.get("position") is None:
                         continue
-                    position, length = candidate
-                    matches.append((position, length))
-                    cursor = position + length
-                for index, match in enumerate(matches):
-                    if match is None:
-                        continue
-                    anchor = anchors[index]
-                    next_positions = [row[0] for row in matches[index + 1:] if row is not None]
-                    end = min(next_positions) if next_positions else len(coverage_draft)
-                    content = coverage_draft[match[0] + match[1]:end]
-                    word_count = len(WORD_RE.findall(content)) + len(CJK_CHAR_RE.findall(content))
-                    minimum_words = anchor.get("minimum_words", 0)
+                    word_count = count_words(span["content"])
+                    minimum_words = span.get("minimum_words", 0)
                     if word_count < minimum_words:
                         message = (
-                            f"draft span for anchor {anchor.get('anchor_id')} has {word_count} words, "
+                            f"draft span for anchor {span.get('anchor_id')} has {word_count} words, "
                             f"below minimum_words={minimum_words}"
                         )
                         if args.enforce_minimum_words:
