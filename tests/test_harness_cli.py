@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "scripts" / "harness.py"
 DIRECT_GATE = ROOT / "scripts" / "qa" / "check_gates.py"
+DIRECT_PREPARE = ROOT / "scripts" / "prepare_project.py"
 
 
 class HarnessCliTest(unittest.TestCase):
@@ -205,8 +206,10 @@ class HarnessCliTest(unittest.TestCase):
         self.assertEqual(matching.returncode, direct.returncode)
 
         conflict = self.run_cli("check", "M1", "--project", str(self.project), "--profile", "submission")
-        self.assertNotEqual(conflict.returncode, 0)
-        self.assertIn("conflicts with the manifest-owned preset", conflict.stdout)
+        self.assertEqual(conflict.returncode, 2)
+        self.assertEqual(conflict.stdout, "")
+        self.assertIn("conflicts with the manifest-owned preset", conflict.stderr)
+        self.assertIn("hint:", conflict.stderr)
 
     def test_run_error_is_not_swallowed_and_migration_dispatches(self) -> None:
         self.init()
@@ -328,6 +331,142 @@ class HarnessCliTest(unittest.TestCase):
         checklist = (self.project / ".harness" / "views" / "SUBMISSION_STATE.md").read_text(encoding="utf-8")
         self.assertIn("AI usage is explicitly and consistently declared (current: `unknown`)", checklist)
         self.assertIn("does not assert submission readiness", checklist)
+
+    def test_missing_project_error_writes_human_text_to_stderr_and_preserves_json(self) -> None:
+        missing = Path(self.temp.name) / "does-not-exist"
+        human = self.run_cli("status", "--project", str(missing))
+        self.assertEqual(human.returncode, 2)
+        self.assertEqual(human.stdout, "")
+        self.assertIn("error:", human.stderr)
+        self.assertIn("hint:", human.stderr)
+        self.assertFalse(human.stderr.lstrip().startswith("{"))
+
+        machine = self.run_cli("status", "--project", str(missing), "--json")
+        self.assertEqual(machine.returncode, 2)
+        self.assertEqual(machine.stderr, "")
+        payload = json.loads(machine.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "error")
+        self.assertTrue(payload["errors"])
+
+    def test_gate_commands_render_human_summaries_without_escaped_child_json(self) -> None:
+        self.init()
+        for argv, expected_header, expected_gate in (
+            (("check", "M1"), "gate M1: FAIL", "m1"),
+            (("validate",), "gate W2: FAIL", "w2"),
+            (("submit", "check"), "gate S1: FAIL", "s1"),
+        ):
+            human = self.run_cli(*argv, "--project", str(self.project))
+            self.assertEqual(human.returncode, 1, human.stdout + human.stderr)
+            self.assertTrue(human.stdout.startswith(expected_header), human.stdout)
+            self.assertIn("errors (", human.stdout)
+            self.assertNotIn('\\"ok\\"', human.stdout)
+            with self.assertRaises(json.JSONDecodeError):
+                json.loads(human.stdout)
+
+            machine = self.run_cli(*argv, "--project", str(self.project), "--json")
+            self.assertEqual(machine.returncode, 1, machine.stdout + machine.stderr)
+            payload = json.loads(machine.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["gate"], expected_gate)
+            self.assertTrue(payload["errors"])
+
+    def test_prepare_human_rendering_and_direct_script_parity(self) -> None:
+        self.init()
+        first = self.run_cli("prepare", "M1", "--project", str(self.project))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("prepare M1: ok", first.stdout)
+        self.assertIn("Generated projection", first.stdout)
+        self.assertIn(".harness/views/M1_STATE.md (changed)", first.stdout)
+        self.assertIn(".harness/views/PROJECT_BRIEF.md (changed)", first.stdout)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(first.stdout)
+
+        second = self.run_cli("prepare", "M1", "--project", str(self.project))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn(".harness/views/M1_STATE.md (unchanged)", second.stdout)
+
+        final_dir = self.project / "submission" / "final"
+        final_dir.mkdir(parents=True, exist_ok=True)
+        (final_dir / "existing.pdf").write_text("placeholder", encoding="utf-8")
+        s1_warn = self.run_cli("prepare", "S1", "--project", str(self.project))
+        self.assertEqual(s1_warn.returncode, 0, s1_warn.stdout + s1_warn.stderr)
+        self.assertIn("warnings (1):", s1_warn.stdout)
+        self.assertIn("submission/final is non-empty", s1_warn.stdout)
+
+        broken = Path(self.temp.name) / "broken-prepare"
+        broken.mkdir()
+        failed = self.run_cli("prepare", "M1", "--project", str(broken))
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("prepare M1: failed", failed.stdout)
+        self.assertIn("errors (", failed.stdout)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(failed.stdout)
+
+        direct = subprocess.run(
+            [sys.executable, str(DIRECT_PREPARE), "M1", "--project-root", str(self.project)],
+            cwd=str(self.project),
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        direct_payload = json.loads(direct.stdout)
+        self.assertTrue(direct_payload["ok"])
+        self.assertEqual(direct_payload["stage"], "M1")
+
+    def test_context_human_mode_lists_loaded_files_and_skipped_categories(self) -> None:
+        self.init()
+        human = self.run_cli("context", "--stage", "research", "--project", str(self.project))
+        self.assertEqual(human.returncode, 0, human.stdout + human.stderr)
+        self.assertIn("context stage: research", human.stdout)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(human.stdout)
+
+        machine = self.run_cli("context", "--stage", "research", "--project", str(self.project), "--json")
+        self.assertEqual(machine.returncode, 0, machine.stdout + machine.stderr)
+        payload = json.loads(machine.stdout)
+        for row in payload["loaded_files"]:
+            self.assertIn(row["path"], human.stdout)
+            self.assertIn(row["why"], human.stdout)
+            self.assertIn("required" if row["required"] else "optional", human.stdout)
+            self.assertIn("present" if row["exists"] else "missing", human.stdout)
+        for skipped in payload["optional_files_skipped"]:
+            self.assertIn(skipped, human.stdout)
+
+    def test_emit_fallback_and_non_json_child_passthrough(self) -> None:
+        import contextlib
+        import io
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import harness
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            harness._emit({"ok": True, "stage": "M1", "items": ["a", "b"]}, machine=False)
+        rendered = stdout_buf.getvalue()
+        self.assertEqual(stderr_buf.getvalue(), "")
+        self.assertIn("stage: M1", rendered)
+        self.assertIn("items: a, b", rendered)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(rendered)
+
+        self.project.mkdir(exist_ok=True)
+        crash_stdout = io.StringIO()
+        crash_stderr = io.StringIO()
+        with contextlib.redirect_stdout(crash_stdout), contextlib.redirect_stderr(crash_stderr):
+            code = harness._dispatch_json_script(
+                [sys.executable, "-c", "import sys; print('partial out'); print('boom err', file=sys.stderr); sys.exit(3)"],
+                self.project,
+                machine=False,
+                render_human=lambda _: "should not render",
+            )
+        self.assertEqual(code, 3)
+        self.assertIn("partial out", crash_stdout.getvalue())
+        self.assertIn("boom err", crash_stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -14,9 +14,10 @@ import re
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -77,15 +78,151 @@ def _configure_utf8_output() -> None:
             reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
+def _render_error_hint(exc: BaseException) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return "Check --project/--manifest or run `harness init --project <DIR> --competition <NAME>` to create a project."
+    if isinstance(exc, (StateLayoutError, RuntimeStateError)):
+        return "Inspect project state with `harness doctor --project <DIR>` or verify --manifest."
+    if isinstance(exc, json.JSONDecodeError):
+        return "Fix the malformed JSON file and re-run the command."
+    return "Review the error above or run `harness --help` / `harness <command> --help` for usage."
+
+
+def _render_error_human(value: Mapping[str, Any], *, hint: str | None = None) -> str:
+    raw_errors = value.get("errors")
+    if isinstance(raw_errors, list) and raw_errors:
+        lines = [f"error: {item}" for item in raw_errors]
+    else:
+        message = value.get("error") or value.get("message") or "command failed"
+        lines = [f"error: {message}"]
+    effective_hint = hint if hint is not None else value.get("hint")
+    if effective_hint:
+        lines.append(f"hint: {effective_hint}")
+    return "\n".join(lines)
+
+
+def _render_plain_value(value: Any, *, indent: int = 0) -> str:
+    prefix = "  " * indent
+    if isinstance(value, Mapping):
+        if not value:
+            return f"{prefix}(empty)"
+        lines: list[str] = []
+        for key, item in value.items():
+            if isinstance(item, Mapping):
+                lines.append(f"{prefix}{key}:")
+                lines.append(_render_plain_value(item, indent=indent + 1))
+            elif isinstance(item, list):
+                if not item:
+                    lines.append(f"{prefix}{key}: none")
+                elif all(not isinstance(row, (Mapping, list)) for row in item):
+                    lines.append(f"{prefix}{key}: {', '.join(str(row) for row in item)}")
+                else:
+                    lines.append(f"{prefix}{key}:")
+                    lines.append(_render_plain_value(item, indent=indent + 1))
+            else:
+                lines.append(f"{prefix}{key}: {item}")
+        return "\n".join(lines)
+    if isinstance(value, list):
+        if not value:
+            return f"{prefix}none"
+        lines = []
+        for item in value:
+            if isinstance(item, (Mapping, list)):
+                lines.append(f"{prefix}-")
+                lines.append(_render_plain_value(item, indent=indent + 1))
+            else:
+                lines.append(f"{prefix}- {item}")
+        return "\n".join(lines)
+    return f"{prefix}{value}"
+
+
+def _render_gate_report(report: Mapping[str, Any]) -> str:
+    verdict = "PASS" if report.get("ok") is True else "FAIL"
+    gate = report.get("gate")
+    lines: list[str] = []
+    if gate:
+        lines.append(f"gate {str(gate).upper()}: {verdict}")
+    else:
+        lines.append(f"gate check: {verdict}")
+        gate_status = report.get("gate_status")
+        if isinstance(gate_status, Mapping) and gate_status:
+            summary = "  ".join(f"{str(name).upper()}:{status}" for name, status in gate_status.items())
+            lines.append(f"gates: {summary}")
+        else:
+            gates = report.get("gates")
+            if isinstance(gates, list) and gates:
+                summary = "  ".join(
+                    f"{str(row.get('gate', '?')).upper()}:{'PASS' if row.get('ok') is True else 'FAIL'}"
+                    for row in gates
+                    if isinstance(row, Mapping)
+                )
+                if summary:
+                    lines.append(f"gates: {summary}")
+    errors = report.get("errors")
+    if isinstance(errors, list) and errors:
+        lines.append(f"errors ({len(errors)}):")
+        lines.extend(f"  - {error}" for error in errors)
+    warnings = report.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        lines.append(f"warnings ({len(warnings)}):")
+        lines.extend(f"  - {warning}" for warning in warnings)
+    return "\n".join(lines)
+
+
+def _render_prepare_report(report: Mapping[str, Any]) -> str:
+    stage = str(report.get("stage") or "unknown")
+    status = "ok" if report.get("ok") is True else "failed"
+    lines = [f"prepare {stage}: {status}"]
+    notice = report.get("projection_notice")
+    if notice:
+        lines.append(f"note: {notice}")
+    outputs = report.get("outputs")
+    if isinstance(outputs, list) and outputs:
+        lines.append("outputs:")
+        for row in outputs:
+            if isinstance(row, Mapping):
+                state = "changed" if row.get("changed") else "unchanged"
+                lines.append(f"  - {row.get('path')} ({state})")
+    warnings = report.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        lines.append(f"warnings ({len(warnings)}):")
+        lines.extend(f"  - {warning}" for warning in warnings)
+    errors = report.get("errors")
+    if isinstance(errors, list) and errors:
+        lines.append(f"errors ({len(errors)}):")
+        lines.extend(f"  - {error}" for error in errors)
+    return "\n".join(lines)
+
+
+def _render_context_plan(result: Mapping[str, Any]) -> str:
+    lines = [f"context stage: {result.get('stage')}"]
+    loaded = result.get("loaded_files")
+    if isinstance(loaded, list) and loaded:
+        lines.append("files:")
+        for row in loaded:
+            if not isinstance(row, Mapping):
+                continue
+            requirement = "required" if row.get("required") else "optional"
+            existence = "present" if row.get("exists") else "missing"
+            location = row.get("location")
+            loc_suffix = f", {location}" if location and location != "project" else ""
+            lines.append(f"  - {row.get('path')} [{requirement}, {existence}{loc_suffix}]: {row.get('why')}")
+    skipped = result.get("optional_files_skipped")
+    if isinstance(skipped, list) and skipped:
+        lines.append("skipped: " + ", ".join(str(item) for item in skipped))
+    return "\n".join(lines)
+
+
 def _emit(value: Any, *, machine: bool, human: str | None = None) -> None:
     if machine:
         print(json.dumps(value, ensure_ascii=False))
+    elif isinstance(value, Mapping) and value.get("status") == "error":
+        text = human if human is not None else _render_error_human(value)
+        print(text, file=sys.stderr)
     elif human is not None:
         print(human)
-    elif isinstance(value, Mapping) and value.get("status") == "error":
-        print(_json(value), end="")
     else:
-        print(_json(value), end="")
+        print(_render_plain_value(value))
 
 
 def _project(args: argparse.Namespace) -> Path:
@@ -330,6 +467,45 @@ def _dispatch(command: list[str], root: Path) -> int:
     return subprocess.run(command, cwd=str(root), env=child_env(), check=False).returncode
 
 
+def _dispatch_json_script(
+    command: list[str],
+    root: Path,
+    *,
+    machine: bool,
+    render_human: Callable[[Mapping[str, Any]], str],
+) -> int:
+    if machine:
+        return _dispatch(command, root)
+    completed = subprocess.run(
+        command,
+        cwd=str(root),
+        env=child_env(),
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        if completed.stdout:
+            sys.stdout.write(completed.stdout)
+        if completed.stderr:
+            sys.stderr.write(completed.stderr)
+        return completed.returncode
+    if not isinstance(payload, Mapping):
+        if completed.stdout:
+            sys.stdout.write(completed.stdout)
+        if completed.stderr:
+            sys.stderr.write(completed.stderr)
+        return completed.returncode
+    if completed.stderr:
+        sys.stderr.write(completed.stderr)
+    print(render_human(payload))
+    return completed.returncode
+
+
 def _check(args: argparse.Namespace, gate: str | None = None) -> int:
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
@@ -348,7 +524,12 @@ def _check(args: argparse.Namespace, gate: str | None = None) -> int:
     command = [sys.executable, str(SCRIPT_DIR / "qa" / "check_gates.py"), "--manifest", str(manifest), "--project-root", str(root), "--gate", selected]
     if args.strict:
         command.append("--strict")
-    return _dispatch(command, root)
+    return _dispatch_json_script(
+        command,
+        root,
+        machine=bool(getattr(args, "json", False)),
+        render_human=_render_gate_report,
+    )
 
 
 def _validate(args: argparse.Namespace) -> int:
@@ -583,7 +764,21 @@ def _ai(args: argparse.Namespace) -> int:
 def _prepare(args: argparse.Namespace) -> int:
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
-    return _dispatch([sys.executable, str(SCRIPT_DIR / "prepare_project.py"), args.stage, "--project-root", str(root), "--manifest", str(manifest)], root)
+    command = [
+        sys.executable,
+        str(SCRIPT_DIR / "prepare_project.py"),
+        args.stage,
+        "--project-root",
+        str(root),
+        "--manifest",
+        str(manifest),
+    ]
+    return _dispatch_json_script(
+        command,
+        root,
+        machine=bool(getattr(args, "json", False)),
+        render_human=_render_prepare_report,
+    )
 
 
 def _research(args: argparse.Namespace) -> int:
@@ -984,7 +1179,7 @@ def _context(args: argparse.Namespace) -> int:
     root = _project(args)
     ensure_human_surface(root)
     result = authoring_context(root, args.stage)
-    _emit(result, machine=args.json, human="context plan generated; inspect the listed files before starting the stage")
+    _emit(result, machine=args.json, human=_render_context_plan(result))
     return 0
 
 
@@ -995,6 +1190,7 @@ def _submit_check(args: argparse.Namespace) -> int:
         requested_preset=None,
         gate="S1",
         strict=args.strict,
+        json=args.json,
     )
     return _check(check_args, gate="s1")
 
@@ -1718,7 +1914,11 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.handler(args))
     except (OSError, ValueError, TypeError, RuntimeStateError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {"ok": False, "status": "error", "errors": [str(exc)]}
-        _emit(payload, machine=bool(getattr(args, "json", False)))
+        _emit(
+            payload,
+            machine=bool(getattr(args, "json", False)),
+            human=_render_error_human(payload, hint=_render_error_hint(exc)),
+        )
         return 2
 
 
