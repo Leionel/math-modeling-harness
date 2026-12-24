@@ -146,6 +146,58 @@ def _narrow_mcp_roots(root: Path) -> None:
     os.environ[MCP_ROOTS_ENV] = str(root)
 
 
+def _pending_checkpoint_details(
+    pending: list[Any],
+    gate_rows: list[dict[str, Any]],
+    blocked: str,
+    manifest: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build read-only metadata for each pending human checkpoint stage."""
+
+    gate_states = {str(row.get("gate") or "").upper(): str(row.get("state") or "unknown") for row in gate_rows}
+    blocked_upper = blocked.upper()
+    blocked_idx = GATE_ORDER.index(blocked_upper) if blocked_upper in GATE_ORDER else -1
+    history_by_stage: dict[str, list[dict[str, Any]]] = {}
+    for row in manifest.get("human_checkpoints", []):
+        if not isinstance(row, dict):
+            continue
+        stage_key = str(row.get("stage") or "").strip().lower()
+        if stage_key:
+            history_by_stage.setdefault(stage_key, []).append(row)
+
+    details: list[dict[str, Any]] = []
+    for raw_stage in pending:
+        stage = str(raw_stage or "").strip().lower()
+        if not stage:
+            continue
+        gate = stage.upper()
+        gate_idx = GATE_ORDER.index(gate) if gate in GATE_ORDER else -1
+        is_current_blocked = bool(blocked_upper) and gate == blocked_upper
+        earlier_blocked = (
+            blocked_upper
+            if blocked_idx >= 0 and gate_idx >= 0 and blocked_idx < gate_idx
+            else None
+        )
+        rows = history_by_stage.get(stage, [])
+        latest = rows[-1] if rows else {}
+        prior_decision = latest.get("decision")
+        details.append({
+            "stage": stage,
+            "gate": gate,
+            "gate_state": gate_states.get(gate, "unknown"),
+            "is_current_blocked": is_current_blocked,
+            "earlier_blocked_gate": earlier_blocked,
+            "prior_decision": prior_decision,
+            "prior_decided_by": latest.get("decided_by"),
+            "prior_actor_class": (
+                latest.get("actor_class", "human") if prior_decision else None
+            ),
+            "prior_decided_at": latest.get("decided_at"),
+            "history_count": len(rows),
+        })
+    return details
+
+
 def snapshot(root: Path) -> dict[str, Any]:
     """One recomputed view of a project. Nothing here is cached or written."""
 
@@ -183,6 +235,26 @@ def snapshot(root: Path) -> dict[str, Any]:
             kept.get("actor_class", "human") == "agent" and row.get("actor_class", "human") == "human"
         ):
             checkpoints[stage] = row
+    gate_rows = [
+        {
+            "gate": gate,
+            "state": (
+                "unknown" if state.get("gate_status") in {"ERROR", "LEGACY", None}
+                else "boundary" if gate in BOUNDARY_STAGES
+                else "passed" if gate.lower() in gates
+                else "blocked" if gate.lower() == blocked
+                else "locked"
+            ),
+            "human_checkpoint": (checkpoints.get(gate.lower()) or {}).get("decision"),
+            "checkpoint_by": (checkpoints.get(gate.lower()) or {}).get("decided_by"),
+            "checkpoint_actor": (
+                (checkpoints.get(gate.lower()) or {}).get("actor_class", "human")
+                if (checkpoints.get(gate.lower()) or {}).get("decision") else None
+            ),
+        }
+        for gate in GATE_ORDER
+    ]
+    pending_checkpoints = state.get("pending_human_checkpoints") or []
     return {
         "project_root": str(root),
         "run_id": state.get("run_id"),
@@ -196,29 +268,14 @@ def snapshot(root: Path) -> dict[str, Any]:
         "next_action": state.get("next_action"),
         "question_workbench": state.get("question_workbench"),
         "first_blocked_gate": state.get("first_blocked_gate"),
-        "gates": [
-            {
-                "gate": gate,
-                "state": (
-                    "unknown" if state.get("gate_status") in {"ERROR", "LEGACY", None}
-                    else "boundary" if gate in BOUNDARY_STAGES
-                    else "passed" if gate.lower() in gates
-                    else "blocked" if gate.lower() == blocked
-                    else "locked"
-                ),
-                "human_checkpoint": (checkpoints.get(gate.lower()) or {}).get("decision"),
-                "checkpoint_by": (checkpoints.get(gate.lower()) or {}).get("decided_by"),
-                "checkpoint_actor": (
-                    (checkpoints.get(gate.lower()) or {}).get("actor_class", "human")
-                    if (checkpoints.get(gate.lower()) or {}).get("decision") else None
-                ),
-            }
-            for gate in GATE_ORDER
-        ],
+        "gates": gate_rows,
         "blockers": state.get("blockers") or [],
         "next_actions": state.get("next_actions") or [],
         "stale_artifacts": state.get("stale_artifacts") or [],
-        "pending_human_checkpoints": state.get("pending_human_checkpoints") or [],
+        "pending_human_checkpoints": pending_checkpoints,
+        "pending_checkpoint_details": _pending_checkpoint_details(
+            pending_checkpoints, gate_rows, blocked, manifest
+        ),
         "artifacts": artifacts.get("artifacts") or [],
         "artifact_errors": artifacts.get("errors") or [],
         "receipts": receipts,

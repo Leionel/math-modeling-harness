@@ -182,6 +182,67 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(m1["checkpoint_actor"], "agent")
         self.assertEqual(m1["checkpoint_by"], "orchestrator")
 
+    def test_snapshot_enriches_pending_checkpoint_details(self) -> None:
+        manifest_path = console.resolve_control_path(self.project, "run_manifest.json")
+        original = manifest_path.read_bytes()
+        self.addCleanup(manifest_path.write_bytes, original)
+        manifest = json.loads(original.decode("utf-8"))
+        manifest["human_checkpoints"] = [
+            {
+                "checkpoint_id": "CHK-M1-001",
+                "stage": "m1",
+                "decision": "pass",
+                "actor_class": "agent",
+                "decided_by": "orchestrator",
+                "decided_at": "2026-09-19T00:00:00+00:00",
+            },
+            {
+                "checkpoint_id": "CHK-W1-001",
+                "stage": "w1",
+                "decision": "reject",
+                "actor_class": "human",
+                "decided_by": "lead-modeler",
+                "decided_at": "2026-09-19T01:00:00+00:00",
+            },
+        ]
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        snapshot = console.snapshot(self.project)
+        self.assertTrue(snapshot["read_only"])
+        details = {row["stage"]: row for row in snapshot["pending_checkpoint_details"]}
+        self.assertEqual(
+            [row["stage"] for row in snapshot["pending_checkpoint_details"]],
+            snapshot["pending_human_checkpoints"],
+        )
+        self.assertIn("m1", details)
+        self.assertEqual(details["m1"]["gate"], "M1")
+        self.assertEqual(details["m1"]["gate_state"], "blocked")
+        self.assertTrue(details["m1"]["is_current_blocked"])
+        self.assertIsNone(details["m1"]["earlier_blocked_gate"])
+        self.assertEqual(details["m1"]["prior_decision"], "pass")
+        self.assertEqual(details["m1"]["prior_decided_by"], "orchestrator")
+        self.assertEqual(details["m1"]["prior_actor_class"], "agent")
+        self.assertEqual(details["m1"]["history_count"], 1)
+
+        if "w1" in details:
+            self.assertEqual(details["w1"]["gate"], "W1")
+            self.assertFalse(details["w1"]["is_current_blocked"])
+            self.assertEqual(details["w1"]["earlier_blocked_gate"], "M1")
+            self.assertEqual(details["w1"]["prior_decision"], "reject")
+            self.assertEqual(details["w1"]["prior_decided_by"], "lead-modeler")
+            self.assertEqual(details["w1"]["prior_actor_class"], "human")
+            self.assertEqual(details["w1"]["history_count"], 1)
+
+    def test_index_serves_checkpoint_command_builder_controls(self) -> None:
+        status, page = self.get("/")
+        self.assertEqual(status, 200)
+        html = page.decode("utf-8")
+        self.assertIn('data-kind="checkpoint"', html)
+        self.assertIn("checkpointCommands(", html)
+        self.assertIn("Copy PowerShell command", html)
+        self.assertIn("Copy bash command", html)
+        self.assertIn("Copying does not record a decision.", html)
+
     def test_unknown_route_is_a_404_not_a_stack_trace(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as raised:
             self.get("/api/evaluations")
