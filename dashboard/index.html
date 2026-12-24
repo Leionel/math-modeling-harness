@@ -974,16 +974,20 @@
         );
         const navEl = $("nav");
         const viewKeys = Object.keys(words);
-        if (navEl.children.length !== viewKeys.length) {
+        if (!navEl.children || navEl.children.length !== viewKeys.length) {
           navEl.innerHTML = viewKeys
-            .map((k) => `<button data-view="${k}"></button>`)
+            .map(
+              (k) =>
+                `<button data-view="${k}" aria-current="${view === k ? "page" : "false"}">${words[k][lang === "zh" ? 0 : 1]}</button>`,
+            )
             .join("");
+        } else {
+          viewKeys.forEach((k, i) => {
+            const btn = navEl.children[i];
+            btn.setAttribute("aria-current", view === k ? "page" : "false");
+            btn.textContent = words[k][lang === "zh" ? 0 : 1];
+          });
         }
-        viewKeys.forEach((k, i) => {
-          const btn = navEl.children[i];
-          btn.setAttribute("aria-current", view === k ? "page" : "false");
-          btn.textContent = words[k][lang === "zh" ? 0 : 1];
-        });
         $("breadcrumb").textContent = words[view][lang === "zh" ? 0 : 1];
         const refreshBtn = $("refresh");
         refreshBtn.disabled = busy;
@@ -1381,7 +1385,7 @@
         }
         inspectorEl.dataset.selectionKey = selectionKey;
         inspectorEl.innerHTML =
-          `<div class="inspector-head"><h2>${title}</h2>${selection ? `<button id="close-inspector" type="button" aria-label="${tr("关闭详情", "Close details")}">${tr("关闭详情", "Close")}</button>` : ""}</div>` +
+          `<div class="inspector-head"><h2>${esc(title)}</h2>${selection ? `<button id="close-inspector" type="button" aria-label="${tr("关闭详情", "Close details")}">${tr("关闭详情", "Close")}</button>` : ""}</div>` +
           `${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
         if (openDetails.length) {
           inspectorEl.querySelectorAll("details").forEach((d, idx) => {
@@ -1694,7 +1698,9 @@
           clearSelection();
         }
       });
-      window.addEventListener("beforeunload", clearPreview);
+      if (typeof window !== "undefined" && window.addEventListener) {
+        window.addEventListener("beforeunload", clearPreview);
+      }
       async function refresh() {
         if (busy) return;
         busy = true;
