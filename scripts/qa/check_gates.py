@@ -18,15 +18,15 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 from _common import child_env, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from v2_gate_runtime import _v2_gate  # noqa: E402
-from gate_order import GATE_ORDER  # noqa: E402, F401 - re-exported single source
+from gate_order import GATE_ORDER  # noqa: E402 - re-exported single source
 try:  # Support both direct CLI execution and package-level test imports.
-    from validate_contracts import REQUIRED_VALIDATION_CATEGORIES, _validate_document  # type: ignore  # noqa: E402
-    from validation.obligations import file_ref, verify_validation_report  # type: ignore  # noqa: E402
-    from smoke_coverage import smoke_coverage_errors  # type: ignore  # noqa: E402
+    from validate_contracts import REQUIRED_VALIDATION_CATEGORIES, _validate_document  # type: ignore
+    from validation.obligations import file_ref, verify_validation_report  # type: ignore
+    from smoke_coverage import smoke_coverage_errors  # type: ignore
 except ModuleNotFoundError:  # pragma: no cover - exercised by package imports.
-    from qa.validate_contracts import REQUIRED_VALIDATION_CATEGORIES, _validate_document  # noqa: E402
-    from scripts.validation.obligations import file_ref, verify_validation_report  # noqa: E402
-    from qa.smoke_coverage import smoke_coverage_errors  # noqa: E402
+    from qa.validate_contracts import REQUIRED_VALIDATION_CATEGORIES, _validate_document
+    from scripts.validation.obligations import file_ref, verify_validation_report
+    from qa.smoke_coverage import smoke_coverage_errors
 
 
 ALLOWED_GATE_STATUS = {"pending", "pass", "fail", "blocked"}

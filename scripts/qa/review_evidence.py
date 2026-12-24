@@ -23,14 +23,14 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:  # Support both direct CLI execution and package-level test imports.
-    from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore  # noqa: E402
+    from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore
 except ModuleNotFoundError:  # pragma: no cover - exercised by package imports.
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore  # noqa: E402
+    from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore
 
-from project_layout import resolve_control_path  # type: ignore  # noqa: E402
+from project_layout import resolve_control_path  # type: ignore
 REVIEW_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "review_report.schema.json"
 REVIEW_DIR = "reports/review"
 REVIEW_PERSPECTIVES = ("semantic_critic", "judge_lens", "human_prose")
