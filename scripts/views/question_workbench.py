@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from _common import sha256_file
 from human_surface import check_authoring_freshness
@@ -17,22 +17,26 @@ from validation.obligations import file_ref, verify_validation_report
 from views.writing_spine import build_writing_spine
 
 
-def _current_ref(root: Path, ref: dict[str, Any]) -> bool:
+def _current_ref(root: Path, ref: dict[str, Any], *, hash_fn: Callable[[Path], str] | None = None) -> bool:
+    hasher = hash_fn or sha256_file
     path = project_file(root, str(ref.get("path", "")))
     return (
         path.is_file()
         and isinstance(ref.get("sha256"), str)
-        and sha256_file(path) == ref["sha256"]
+        and hasher(path) == ref["sha256"]
     )
 
 
-def question_workbench(root: Path) -> dict[str, Any]:
+def question_workbench(root: Path, *, state: Any = None) -> dict[str, Any]:
     """Do not infer question ids from filenames or promote unbound output values."""
     root = root.resolve()
     errors: list[str] = []
-    state = load_runtime_state(
-        resolve_manifest_path(root), project_root=root, allow_legacy=False
-    )
+    if state is None:
+        state = load_runtime_state(
+            resolve_manifest_path(root), project_root=root, allow_legacy=False
+        )
+    cached_hash = getattr(state, "sha256_cached", None)
+    hash_fn = cached_hash if callable(cached_hash) else sha256_file
 
     def document(role: str) -> tuple[dict[str, Any], str | None]:
         path = state.root_path(role)
@@ -75,7 +79,7 @@ def question_workbench(root: Path) -> dict[str, Any]:
             if path.suffix.lower() != ".json" or not path.is_file():
                 continue
             output = read_object(root, ref["path"])
-            current = _current_ref(root, ref)
+            current = _current_ref(root, ref, hash_fn=hash_fn)
             if (
                 output.get("schema_version") == "1.0"
                 and output.get("run_id") == state.run_id

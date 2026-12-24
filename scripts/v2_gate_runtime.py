@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent / "qa"
 sys.path.insert(0, str(SCRIPT_DIR.parent))
@@ -17,14 +17,46 @@ from _common import child_env, confirmed_checkpoints, human_confirmed_checkpoint
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from qa.smoke_coverage import smoke_coverage_errors  # noqa: E402
 
+
+def _load_structured(state: Any, path: Path) -> Any:
+    loader = getattr(state, "load_structured_cached", None)
+    if callable(loader):
+        return loader(path)
+    return load_structured(path)
+
+
+def _hash_fn(state: Any) -> Callable[[Path], str]:
+    cached = getattr(state, "sha256_cached", None)
+    if callable(cached):
+        return cached
+    return sha256_file
+
+
+def _sha256_file(state: Any, path: Path) -> str:
+    return _hash_fn(state)(path)
+
+
+def _resolve_state_path(state: Any, raw: str) -> Path:
+    resolver = getattr(state, "resolve_cached", None)
+    if callable(resolver):
+        return resolver(raw)
+    return resolve_path(raw, state.root).resolve()
+
+
 def _v2_root_artifacts(state: Any, role: str) -> list[tuple[dict[str, Any], Path]]:
     """Return canonical DAG nodes for a role; manifest artifacts are not read."""
 
+    by_role = getattr(state, "dag_nodes_for_roles", None)
+    if callable(by_role):
+        return [
+            (node, _resolve_state_path(state, node["path"]))
+            for node in by_role((role,))
+        ]
     dag_path = state.root_path("artifact_dag")
     if dag_path is None or not dag_path.is_file():
         return []
     try:
-        dag = load_structured(dag_path)
+        dag = _load_structured(state, dag_path)
     except (OSError, ValueError, TypeError):
         return []
     nodes = dag.get("nodes", []) if isinstance(dag, dict) else []
@@ -36,24 +68,40 @@ def _v2_root_artifacts(state: Any, role: str) -> list[tuple[dict[str, Any], Path
 
 
 def _v2_receipt_projection(state: Any) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]], list[str]]:
+    get_cached = getattr(state, "cached_receipt_projection", None)
+    if callable(get_cached):
+        cached = get_cached()
+        if cached is not None:
+            return cached
+
+    def _finish(
+        index: dict[str, Any] | None,
+        receipts: dict[str, dict[str, Any]],
+        errors: list[str],
+    ) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]], list[str]]:
+        store = getattr(state, "store_receipt_projection", None)
+        if callable(store):
+            return store(index, receipts, errors)
+        return index, receipts, errors
+
     errors: list[str] = []
     index_path = state.root_path("run_index")
     if index_path is None or not index_path.is_file():
         errors.append("v2 run_index root is missing")
-        return None, {}, errors
+        return _finish(None, {}, errors)
     try:
-        index = load_structured(index_path)
+        index = _load_structured(state, index_path)
     except (OSError, ValueError, TypeError) as exc:
         errors.append(f"cannot read v2 run_index: {exc}")
-        return None, {}, errors
+        return _finish(None, {}, errors)
     if not isinstance(index, dict) or index.get("schema_version") != "2.0" or index.get("projection") != "receipt_selection":
         errors.append("run_index must be the v2 receipt_selection projection")
-        return None, {}, errors
+        return _finish(None, {}, errors)
     rows = index.get("receipts")
     selection = index.get("selection")
     if not isinstance(rows, list) or not isinstance(selection, dict):
         errors.append("v2 run_index requires receipts and selection")
-        return index, {}, errors
+        return _finish(index, {}, errors)
     selected_ids = selection.get("selected_receipt_ids")
     if not isinstance(selected_ids, list) or len(selected_ids) > 1:
         errors.append("run_index selection must contain at most one selected receipt")
@@ -64,12 +112,12 @@ def _v2_receipt_projection(state: Any) -> tuple[dict[str, Any] | None, dict[str,
             errors.append(f"run_index.receipts[{row_index}] is not a valid receipt projection")
             continue
         receipt_id = row["receipt_id"]
-        receipt_path = resolve_path(row["receipt_path"], state.root).resolve()
+        receipt_path = _resolve_state_path(state, row["receipt_path"])
         if not receipt_path.is_file():
             errors.append(f"run_index receipt does not exist: {row['receipt_path']}")
             continue
         try:
-            receipt = load_structured(receipt_path)
+            receipt = _load_structured(state, receipt_path)
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f"cannot read receipt {receipt_id}: {exc}")
             continue
@@ -88,7 +136,7 @@ def _v2_receipt_projection(state: Any) -> tuple[dict[str, Any] | None, dict[str,
     declared_selected = {str(value) for value in selected_ids}
     if projected_selected != declared_selected:
         errors.append("run_index selected flags do not match selection.selected_receipt_ids")
-    return index, receipts, errors
+    return _finish(index, receipts, errors)
 
 
 def _v2_profile_errors(state: Any, *, require_verified: bool = False) -> list[str]:
@@ -158,11 +206,14 @@ _V2_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _v2_dag_nodes(state: Any) -> list[dict[str, Any]]:
+    cached_nodes = getattr(state, "dag_nodes", None)
+    if callable(cached_nodes):
+        return cached_nodes()
     dag_path = state.root_path("artifact_dag")
     if dag_path is None or not dag_path.is_file():
         return []
     try:
-        dag = load_structured(dag_path)
+        dag = _load_structured(state, dag_path)
     except (OSError, ValueError, TypeError):
         return []
     nodes = dag.get("nodes", []) if isinstance(dag, dict) else []
@@ -176,15 +227,19 @@ def _v2_role_entries(state: Any, role: str) -> list[tuple[dict[str, Any], Path]]
     already-declared nodes and never creates or mutates identity records.
     """
 
-    aliases = set(_V2_ROLE_ALIASES.get(role, (role,)))
+    aliases = _V2_ROLE_ALIASES.get(role, (role,))
     entries: list[tuple[dict[str, Any], Path]] = []
     root_path = state.root_path(role)
     if root_path is not None:
         entries.append(({"role": role, "path": rel_path(root_path, state.root), "metadata": {}}, root_path.resolve()))
-    for node in _v2_dag_nodes(state):
-        if node.get("role") not in aliases:
-            continue
-        path = resolve_path(str(node["path"]), state.root).resolve()
+    by_role = getattr(state, "dag_nodes_for_roles", None)
+    if callable(by_role):
+        candidates = by_role(aliases)
+    else:
+        alias_set = set(aliases)
+        candidates = [node for node in _v2_dag_nodes(state) if node.get("role") in alias_set]
+    for node in candidates:
+        path = _resolve_state_path(state, str(node["path"]))
         if not any(existing_path == path for _, existing_path in entries):
             entries.append((node, path))
     return entries
@@ -330,10 +385,12 @@ def _v2_io_digest_errors(
     owner: str,
     require_hash: bool,
     fields: tuple[str, ...] = ("input_refs", "output_refs"),
+    hash_fn: Callable[[Path], str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not require_hash:
         return errors
+    hasher = hash_fn or sha256_file
     for field in fields:
         refs = receipt.get(field)
         if not isinstance(refs, list):
@@ -350,7 +407,7 @@ def _v2_io_digest_errors(
             path = resolve_path(ref["path"], root).resolve()
             if not path.is_file():
                 errors.append(f"{owner}.{field}[{index}] does not exist: {ref['path']}")
-            elif sha256_file(path) != expected:
+            elif hasher(path) != expected:
                 errors.append(f"{owner}.{field}[{index}] SHA-256 drift: {ref['path']}")
     return errors
 
@@ -371,14 +428,27 @@ def _v2_require_dag_digests(state: Any, roles: tuple[str, ...], errors: list[str
     not copy the digest.  Declaring both owners is a blocking contract error.
     """
 
-    nodes = _v2_dag_nodes(state)
+    by_role = getattr(state, "dag_nodes_for_roles", None)
+    nodes: list[dict[str, Any]] | None = None if callable(by_role) else _v2_dag_nodes(state)
     receipts: dict[str, dict[str, Any]] | None = None
+    superseded_by: dict[str, str] = {}
 
     def receipt_digest(node: dict[str, Any]) -> tuple[str | None, str | None]:
         nonlocal receipts
         if receipts is None:
             _, receipts, receipt_errors = _v2_receipt_projection(state)
             errors.extend(receipt_errors)
+            for row in receipts.values():
+                if not isinstance(row, dict) or row.get("stage") != "freeze" or not _v2_receipt_success(row):
+                    continue
+                parent_id = row.get("supersedes_receipt_id") or (
+                    row.get("metadata", {}).get("supersedes_receipt_id")
+                    if isinstance(row.get("metadata"), dict) else None
+                )
+                if parent_id:
+                    parent_key = str(parent_id)
+                    if parent_key not in superseded_by and row.get("receipt_id") is not None:
+                        superseded_by[parent_key] = str(row["receipt_id"])
         receipt_id = node.get("producer_receipt_id")
         owner = str(node.get("digest_owner") or "")
         if not isinstance(receipt_id, str) and owner.startswith("command_receipt:"):
@@ -386,21 +456,9 @@ def _v2_require_dag_digests(state: Any, roles: tuple[str, ...], errors: list[str
         if not isinstance(receipt_id, str) or not receipt_id:
             return None, "has command_receipt ownership but no producer_receipt_id"
         if receipts is not None:
-            seen_lineage = set()
+            seen_lineage: set[str] = set()
             while True:
-                successor = next(
-                    (
-                        str(r["receipt_id"]) for r in receipts.values()
-                        if isinstance(r, dict)
-                        and r.get("stage") == "freeze"
-                        and (
-                            r.get("supersedes_receipt_id") == receipt_id
-                            or (isinstance(r.get("metadata"), dict) and r["metadata"].get("supersedes_receipt_id") == receipt_id)
-                        )
-                        and _v2_receipt_success(r)
-                    ),
-                    None,
-                )
+                successor = superseded_by.get(receipt_id)
                 if not successor or successor in seen_lineage:
                     break
                 seen_lineage.add(successor)
@@ -429,8 +487,12 @@ def _v2_require_dag_digests(state: Any, roles: tuple[str, ...], errors: list[str
         return expected, None
 
     for role in roles:
-        aliases = set(_V2_ROLE_ALIASES.get(role, (role,)))
-        matches = [node for node in nodes if node.get("role") in aliases]
+        aliases = _V2_ROLE_ALIASES.get(role, (role,))
+        if callable(by_role):
+            matches = by_role(aliases)
+        else:
+            alias_set = set(aliases)
+            matches = [node for node in (nodes or []) if node.get("role") in alias_set]
         if not matches:
             errors.append(f"{role} requires a canonical artifact and digest owner")
             continue
@@ -467,7 +529,7 @@ def _v2_require_dag_digests(state: Any, roles: tuple[str, ...], errors: list[str
                 continue
             if path is None or not path.is_file():
                 errors.append(f"{role} artifact does not exist: {raw_path}")
-            elif sha256_file(path) != expected:
+            elif _sha256_file(state, path) != expected:
                 errors.append(f"{role} artifact SHA-256 drift: {raw_path}")
 
 
@@ -598,7 +660,7 @@ def _v2_gate_p1(state: Any, capabilities: Any, errors: list[str], evidence: dict
         contract = None
         if contract_path is not None and contract_path.is_file():
             try:
-                contract = load_structured(contract_path)
+                contract = _load_structured(state, contract_path)
             except (OSError, ValueError, TypeError) as exc:
                 errors.append(f"cannot inspect model_contract for P1 coverage: {exc}")
         coverage_failures: list[tuple[str, list[str]]] = []
@@ -711,6 +773,7 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 root=state.root,
                 owner=f"selected receipt {selected_receipt.get('receipt_id')}",
                 require_hash=bool(capabilities.require_selected_io_hash),
+                hash_fn=_hash_fn(state),
             )
         )
     all_freeze = [
@@ -730,7 +793,7 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
             errors.append("canonical frozen_results artifact does not exist")
         else:
             try:
-                loaded = load_structured(frozen_path)
+                loaded = _load_structured(state, frozen_path)
                 frozen_value = loaded if isinstance(loaded, dict) else {}
             except (OSError, ValueError, TypeError) as exc:
                 errors.append(f"cannot inspect frozen_results: {exc}")
@@ -759,9 +822,9 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
             if capabilities.require_frozen_result_hash:
                 if not isinstance(expected, str):
                     errors.append("freeze receipt canonical frozen_results output is missing its SHA-256 binding")
-                elif frozen_path.is_file() and sha256_file(frozen_path) != expected:
+                elif frozen_path.is_file() and _sha256_file(state, frozen_path) != expected:
                     errors.append("freeze receipt canonical frozen_results SHA-256 drift")
-            elif isinstance(expected, str) and frozen_path.is_file() and sha256_file(frozen_path) != expected:
+            elif isinstance(expected, str) and frozen_path.is_file() and _sha256_file(state, frozen_path) != expected:
                 errors.append("freeze receipt canonical frozen_results SHA-256 drift")
     if capabilities.require_frozen_result_hash:
         _v2_require_dag_digests(state, ("frozen_results",), errors)
@@ -814,7 +877,7 @@ def _v2_gate_w1(state: Any, capabilities: Any, errors: list[str], evidence: dict
         errors.append("W1 requires a current frozen_results artifact")
     else:
         try:
-            frozen = load_structured(frozen_nodes[0][1])
+            frozen = _load_structured(state, frozen_nodes[0][1])
             if not isinstance(frozen, dict) or frozen.get("claimable") is not True or frozen.get("status") != "frozen":
                 errors.append("W1 requires a claimable frozen_results.status=frozen artifact")
         except (OSError, ValueError, TypeError) as exc:
@@ -844,11 +907,15 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
         errors.append("W2 requires the canonical artifact DAG")
     else:
         try:
-            dag = load_structured(dag_path)
+            dag = _load_structured(state, dag_path)
             if not isinstance(dag, dict) or dag.get("schema_version") != "2.0":
                 errors.append("W2 artifact DAG must be v2")
             else:
-                projection, dag_errors, events = project_artifact_dag(dag, project_root=state.root)
+                project_cached = getattr(state, "project_dag_cached", None)
+                if callable(project_cached):
+                    projection, dag_errors, events = project_cached(dag)
+                else:
+                    projection, dag_errors, events = project_artifact_dag(dag, project_root=state.root, hash_fn=_hash_fn(state))
                 errors.extend(dag_errors)
                 if events:
                     errors.append("W2 artifact DAG has stale or invalidated artifacts")
@@ -859,7 +926,7 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
     # upstream ``hash_verified`` or human status field.
     for _, frozen_path in _v2_root_artifacts(state, "frozen_results"):
         try:
-            frozen = load_structured(frozen_path)
+            frozen = _load_structured(state, frozen_path)
             if not isinstance(frozen, dict):
                 raise ValueError("frozen_results must be an object")
             if frozen.get("results_sha256") != __import__("hashlib").sha256(
@@ -874,7 +941,7 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
                     if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
                         continue
                     path = resolve_path(ref["path"], state.root).resolve()
-                    if not path.is_file() or ref.get("sha256") != sha256_file(path):
+                    if not path.is_file() or ref.get("sha256") != _sha256_file(state, path):
                         errors.append(f"W2 frozen_results {field} SHA-256 drift: {ref.get('path')}")
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f"cannot recheck frozen_results evidence: {exc}")
@@ -980,11 +1047,11 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
     try:
         from qa.review_evidence import evaluate_w2_review  # type: ignore
 
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id, state=state)
     except ImportError:  # pragma: no cover - direct-script import edge
         from review_evidence import evaluate_w2_review  # type: ignore
 
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id, state=state)
     errors.extend(review_errors)
     evidence["review"] = review_summary
     _v2_checkpoint_required(state, capabilities, "w2", errors)

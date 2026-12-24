@@ -71,6 +71,13 @@ def _pending_checkpoints(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
     return pending
 
 
+def _load_structured(state: Any, path: Path) -> Any:
+    loader = getattr(state, "load_structured_cached", None)
+    if callable(loader):
+        return loader(path)
+    return load_structured(path)
+
+
 def _receipt_view(state: Any) -> dict[str, Any]:
     index_path = state.root_path("run_index")
     result: dict[str, Any] = {
@@ -85,7 +92,7 @@ def _receipt_view(state: Any) -> dict[str, Any]:
         result["errors"].append("v2 run_index root is missing")
         return result
     try:
-        index = load_structured(index_path)
+        index = _load_structured(state, index_path)
     except (OSError, ValueError, TypeError) as exc:
         result["errors"].append(f"cannot read run_index: {exc}")
         return result
@@ -110,12 +117,13 @@ def _receipt_view(state: Any) -> dict[str, Any]:
         if not isinstance(raw_path, str):
             result["errors"].append(f"receipt {receipt_id} has no receipt_path")
             continue
-        receipt_path = resolve_path(raw_path, state.root).resolve()
+        resolver = getattr(state, "resolve_cached", None)
+        receipt_path = resolver(raw_path) if callable(resolver) else resolve_path(raw_path, state.root).resolve()
         if not receipt_path.is_file():
             result["errors"].append(f"receipt {receipt_id} does not exist: {raw_path}")
             continue
         try:
-            receipt = load_structured(receipt_path)
+            receipt = _load_structured(state, receipt_path)
         except (OSError, ValueError, TypeError) as exc:
             result["errors"].append(f"cannot read receipt {receipt_id}: {exc}")
             continue
@@ -147,7 +155,7 @@ def _dag_view(state: Any) -> dict[str, Any]:
         result["errors"].append("v2 artifact DAG root is missing")
         return result
     try:
-        dag = load_structured(dag_path)
+        dag = _load_structured(state, dag_path)
     except (OSError, ValueError, TypeError) as exc:
         result["errors"].append(f"cannot read artifact DAG: {exc}")
         return result
@@ -155,9 +163,18 @@ def _dag_view(state: Any) -> dict[str, Any]:
         result["errors"].append("artifact DAG must be an object")
         return result
     try:
-        from artifact_dag_projector import project_artifact_dag
+        project_cached = getattr(state, "project_dag_cached", None)
+        if callable(project_cached):
+            projection, errors, events = project_cached(dag)
+        else:
+            from artifact_dag_projector import project_artifact_dag
 
-        projection, errors, events = project_artifact_dag(dag, project_root=state.root)
+            hash_fn = getattr(state, "sha256_cached", None)
+            projection, errors, events = project_artifact_dag(
+                dag,
+                project_root=state.root,
+                hash_fn=hash_fn if callable(hash_fn) else None,
+            )
     except (ImportError, OSError, ValueError, TypeError) as exc:
         result["errors"].append(f"cannot project artifact DAG: {exc}")
         return result
@@ -196,7 +213,7 @@ def _review_view(state: Any) -> dict[str, Any]:
     except ImportError:  # pragma: no cover - direct-script import edge
         from review_evidence import summarize_review  # type: ignore
     try:
-        return summarize_review(state.root, state.preset, run_id=state.run_id, require_registration=True)
+        return summarize_review(state.root, state.preset, run_id=state.run_id, require_registration=True, state=state)
     except (OSError, ValueError, TypeError) as exc:
         return {"error": f"cannot summarize review evidence: {exc}", "perspectives": {}}
 
@@ -345,10 +362,12 @@ def _readiness_diagnostics(
                 receipt = receipts.get(str(receipt_id))
                 if receipt is None:
                     continue
+                hash_fn = getattr(state, "sha256_cached", None)
                 errors = _v2_io_digest_errors(
                     receipt, root=state.root, owner=f"selected receipt {receipt_id}",
                     require_hash=bool(state.capabilities.require_selected_io_hash),
                     fields=("output_refs",),
+                    hash_fn=hash_fn if callable(hash_fn) else None,
                 )
                 result["selected_output"].append({
                     "receipt_id": receipt_id,
@@ -411,7 +430,7 @@ def _v2_status(state: Any, *, ruleset: Mapping[str, Any] | None = None) -> dict[
     from views.question_workbench import question_workbench
 
     try:
-        workbench = question_workbench(state.root)
+        workbench = question_workbench(state.root, state=state)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         workbench = {"ok": False, "questions": [], "errors": [str(exc)], "read_only": True}
     return {

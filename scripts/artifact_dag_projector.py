@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from _common import resolve_path, sha256_file
 
@@ -26,10 +26,12 @@ def project_artifact_dag(
     *,
     project_root: str | Path,
     receipts: Mapping[str, Mapping[str, Any]] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
 ) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
     """Return a factual freshness projection, errors and invalidation events."""
 
     root = Path(project_root).resolve()
+    hasher = hash_fn or sha256_file
     projection = copy.deepcopy(dict(dag))
     nodes = projection.get("nodes")
     errors: list[str] = []
@@ -74,7 +76,7 @@ def project_artifact_dag(
         expected = node.get("sha256") or node.get("digest")
         actual: str | None = None
         if current and expected is not None:
-            actual = sha256_file(path)  # type: ignore[arg-type]
+            actual = hasher(path)  # type: ignore[arg-type]
             if str(expected).lower() != actual:
                 current = False
                 event = {
