@@ -34,7 +34,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import mcp_server  # noqa: E402
 from project_layout import resolve_control_path  # noqa: E402
 from workflow_sources import source_catalog, read_source  # noqa: E402
-from views.question_assets import figure_catalog, PREVIEW_TYPES  # noqa: E402
+from views.question_assets import figure_catalog, resolve_figure_preview, PREVIEW_TYPES  # noqa: E402
 
 ALLOWED_ROOTS_ENV = "DASHBOARD_ALLOWED_ROOTS"
 GATE_ORDER = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
@@ -258,8 +258,7 @@ class Handler(BaseHTTPRequestHandler):
                 _narrow_mcp_roots(self.root.resolve())
                 params = parse_qs(route.query)
                 identifier = params.get("id", [""])[0]
-                figures = figure_catalog(self.root)
-                figure = next((row for row in figures if row["figure_id"] == identifier), None)
+                figure = resolve_figure_preview(self.root, identifier)
                 index = int(params.get("file", ["0"])[0])
                 if figure is None or index < 0 or index >= len(figure["previews"]):
                     self._json(404, {"error": "figure preview is not declared"})
@@ -307,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
             wanted = parse_qs(route.query).get("id", [""])[0]
             try:
                 _narrow_mcp_roots(self.root.resolve())
-                listed = _tool(self.root, "list_artifacts")
+                listed = _tool(self.root, "list_artifacts", artifact_id=wanted, include_freshness=False)
                 node = next((row for row in listed.get("artifacts", []) if row.get("artifact_id") == wanted), None)
                 if node is None:
                     self._json(404, {"error": "artifact is not registered"})

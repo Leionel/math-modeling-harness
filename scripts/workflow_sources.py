@@ -32,32 +32,141 @@ def read_object(root: Path, raw: str) -> dict[str, Any]:
     return value
 
 
+def _source_entry(
+    root: Path, identifier: str, raw: str, kind: str, expected: str | None = None
+) -> dict[str, Any]:
+    resolved_root = root.resolve()
+    path = project_file(root, raw)
+    exists = path.is_file()
+    current = (
+        "missing"
+        if not exists
+        else "unknown"
+        if not expected
+        else "current"
+        if sha256_file(path) == expected
+        else "stale"
+    )
+    return {
+        "source_id": identifier,
+        "path": path.relative_to(resolved_root).as_posix(),
+        "kind": kind,
+        "exists": exists,
+        "freshness": current,
+        "expected_sha256": expected,
+    }
+
+
+def _is_single_segment(name: str) -> bool:
+    return bool(name) and name not in {".", ".."} and "/" not in name and "\\" not in name
+
+
+def resolve_source(root: Path, identifier: str) -> dict[str, Any] | None:
+    """Resolve a single named source by prefix without scanning unrelated catalogs."""
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    if identifier.startswith("authoring:"):
+        role = identifier[len("authoring:") :]
+        spec = AUTHORING_SPECS.get(role)
+        if spec is None:
+            return None
+        compile_index = read_object(root, ".harness/authoring/compile_index.json")
+        indexed_path = None
+        for row in compile_index.get("entries", []):
+            if isinstance(row, dict) and row.get("role") == role:
+                indexed_path = row.get("source_path")
+        return _source_entry(root, identifier, indexed_path or spec["source"], "authoring")
+    if identifier.startswith("reasoning:"):
+        role = identifier[len("reasoning:") :]
+        spec = AUTHORING_SPECS.get(role)
+        if spec is None:
+            return None
+        return _source_entry(root, identifier, spec["legacy_source"], "reasoning")
+    if identifier.startswith("figure:") and identifier.endswith(":brief"):
+        name = identifier[len("figure:") : -len(":brief")]
+        if not _is_single_segment(name):
+            return None
+        brief = project_file(root, f"figures/{name}/brief.md")
+        if not brief.is_file():
+            return None
+        return _source_entry(root, identifier, str(brief), "figure_brief")
+    if identifier.startswith("paper:"):
+        wanted = identifier[len("paper:") :]
+        tex = root / "paper/main.tex"
+        if not tex.is_file():
+            return None
+        resolved_root = root.resolve()
+        for path in load_tex_source(tex, root).files:
+            raw = path.relative_to(resolved_root).as_posix()
+            if raw == wanted:
+                return _source_entry(root, identifier, raw, "paper_source")
+        return None
+    if identifier.startswith("receipt:"):
+        rest = identifier[len("receipt:") :]
+        if ":" not in rest:
+            return None
+        receipt_id, stream = rest.rsplit(":", 1)
+        if stream not in ("stdout", "stderr"):
+            return None
+        index_path = resolve_control_path(root, "run_index.json")
+        index = read_object(root, str(index_path))
+        for entry in index.get("receipts", []):
+            if (
+                not isinstance(entry, dict)
+                or not entry.get("receipt_path")
+                or entry.get("receipt_id") != receipt_id
+            ):
+                continue
+            receipt = read_object(root, str(entry["receipt_path"]))
+            if receipt.get("receipt_id") != entry.get("receipt_id"):
+                continue
+            if isinstance(receipt.get(f"{stream}_path"), str):
+                return _source_entry(
+                    root,
+                    identifier,
+                    receipt[f"{stream}_path"],
+                    "log",
+                    receipt.get(f"{stream}_sha256"),
+                )
+        return None
+    if identifier.startswith("review:"):
+        rest = identifier[len("review:") :]
+        if ":" not in rest:
+            return None
+        stem, idx_str = rest.rsplit(":", 1)
+        if not _is_single_segment(stem) or not idx_str.isdigit():
+            return None
+        idx = int(idx_str)
+        if str(idx) != idx_str:
+            return None
+        report_path = project_file(root, f"reports/review/{stem}.json")
+        if not report_path.is_file():
+            return None
+        report = read_object(root, str(report_path))
+        if not report.get("perspective"):
+            return None
+        refs = report.get("reviewed_artifacts", [])
+        if not isinstance(refs, list) or idx >= len(refs):
+            return None
+        ref = refs[idx]
+        if isinstance(ref, dict) and isinstance(ref.get("path"), str):
+            return _source_entry(
+                root,
+                identifier,
+                ref["path"],
+                "reviewed_version",
+                ref.get("sha256"),
+            )
+        return None
+    return None
+
+
 def source_catalog(root: Path) -> list[dict[str, Any]]:
     """Only named author sources and paths already referenced by receipts/reviews."""
     sources: list[dict[str, Any]] = []
 
     def add(identifier: str, raw: str, kind: str, expected: str | None = None) -> None:
-        path = project_file(root, raw)
-        exists = path.is_file()
-        current = (
-            "missing"
-            if not exists
-            else "unknown"
-            if not expected
-            else "current"
-            if sha256_file(path) == expected
-            else "stale"
-        )
-        sources.append(
-            {
-                "source_id": identifier,
-                "path": path.relative_to(root.resolve()).as_posix(),
-                "kind": kind,
-                "exists": exists,
-                "freshness": current,
-                "expected_sha256": expected,
-            }
-        )
+        sources.append(_source_entry(root, identifier, raw, kind, expected))
 
     compile_index = read_object(root, ".harness/authoring/compile_index.json")
     indexed = {
@@ -107,9 +216,7 @@ def source_catalog(root: Path) -> list[dict[str, Any]]:
 
 
 def read_source(root: Path, identifier: str, *, limit: int = 131072) -> dict[str, Any]:
-    source = next(
-        (row for row in source_catalog(root) if row["source_id"] == identifier), None
-    )
+    source = resolve_source(root, identifier)
     if source is None:
         raise KeyError(
             "source is not referenced by the authoring/receipt/review catalog"

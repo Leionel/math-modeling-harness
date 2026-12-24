@@ -6,11 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from workflow_sources import read_source, source_catalog, action_details  # noqa: E402
+from workflow_sources import read_source, resolve_source, source_catalog, action_details  # noqa: E402
 from views.question_workbench import question_workbench  # noqa: E402
 from _common import sha256_file  # noqa: E402
 
@@ -264,3 +265,40 @@ class QuestionWorkbenchTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.project / "custom model.json").is_file())
+
+    def test_read_source_uses_direct_dispatch_and_hashes_only_target_item(self):
+        with (
+            patch(
+                "workflow_sources.source_catalog",
+                side_effect=AssertionError("full catalog scan"),
+            ) as scan,
+            patch(
+                "workflow_sources.sha256_file",
+                side_effect=AssertionError("unrelated hash"),
+            ) as hasher,
+        ):
+            authoring = read_source(self.project, "authoring:model_contract")
+        self.assertEqual(authoring["kind"], "authoring")
+        scan.assert_not_called()
+        hasher.assert_not_called()
+
+        log_id = next(
+            row["source_id"]
+            for row in source_catalog(self.project)
+            if row["kind"] == "log" and row["source_id"].endswith(":stdout")
+        )
+        with (
+            patch(
+                "workflow_sources.source_catalog",
+                side_effect=AssertionError("full catalog scan"),
+            ),
+            patch("workflow_sources.sha256_file", wraps=sha256_file) as spy_hash,
+        ):
+            log_result = read_source(self.project, log_id, limit=16)
+        self.assertEqual(log_result["kind"], "log")
+        self.assertLessEqual(spy_hash.call_count, 1)
+
+        self.assertIsNone(resolve_source(self.project, "figure:..:brief"))
+        self.assertIsNone(resolve_source(self.project, "review:../secret:0"))
+        self.assertIsNone(resolve_source(self.project, "review:test:01"))
+        self.assertIsNone(resolve_source(self.project, "receipt:no_stream"))
