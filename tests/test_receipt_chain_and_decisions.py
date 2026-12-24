@@ -220,7 +220,10 @@ class HumanCheckpointApproveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="checkpoint-approve-empty-") as temp:
             result = self._approve("w1", "--role", "r", "--decision", "approve", cwd=Path(temp))
             self.assertEqual(result.returncode, 2)
-            self.assertIn("ok", json.loads(result.stdout))
+            self.assertIn("Error:", result.stdout)
+            json_result = self._approve("w1", "--role", "r", "--decision", "approve", "--json", cwd=Path(temp))
+            self.assertEqual(json_result.returncode, 2)
+            self.assertIn("ok", json.loads(json_result.stdout))
 
 
 if __name__ == "__main__":

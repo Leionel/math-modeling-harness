@@ -9,6 +9,7 @@ not implement Gate policy or create a second orchestration engine.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import re
 import subprocess
@@ -56,7 +57,7 @@ from views.setup_card import build_setup_card  # noqa: E402
 from precedents.select_reference_cards import select_cards  # noqa: E402
 from qa.plan_selective_rerun import plan_selective_rerun  # noqa: E402
 from qa.paper_audit import audit_paper  # noqa: E402
-from doctor_core import STAGES as DOCTOR_STAGES, evaluate_capabilities, format_capability_report  # noqa: E402
+from doctor_core import PIP_PACKAGES, STAGES as DOCTOR_STAGES, evaluate_capabilities, format_capability_report  # noqa: E402
 from views.question_workbench import question_workbench  # noqa: E402
 from gate_order import GATE_ORDER  # noqa: E402
 
@@ -83,7 +84,16 @@ def _emit(value: Any, *, machine: bool, human: str | None = None) -> None:
     elif human is not None:
         print(human)
     elif isinstance(value, Mapping) and value.get("status") == "error":
-        print(_json(value), end="")
+        errors = value.get("errors")
+        messages = (
+            [str(item) for item in errors]
+            if isinstance(errors, list) and errors
+            else [str(value.get("message") or "command failed")]
+        )
+        for message in messages:
+            print(f"Error: {message}")
+        hint = value.get("hint") or "Run with --help for usage or re-run with --json for structured error details."
+        print(f"Hint: {hint}")
     else:
         print(_json(value), end="")
 
@@ -1058,9 +1068,8 @@ def _profile(args: argparse.Namespace) -> int:
     return 0
 
 
-def _doctor(args: argparse.Namespace) -> int:
-    root = _project(args)
-    report = evaluate_capabilities(root, stage=args.stage, repo_root=REPO_ROOT)
+def _evaluate_doctor_report(root: Path, *, stage: str | None) -> dict[str, Any]:
+    report = evaluate_capabilities(root, stage=stage, repo_root=REPO_ROOT)
     errors = list(report["errors"])
     warnings = list(report["warnings"])
     layout: str | None
@@ -1082,7 +1091,66 @@ def _doctor(args: argparse.Namespace) -> int:
     report["errors"] = errors
     report["warnings"] = warnings
     report["ok"] = not errors
-    _emit(report, machine=args.json, human=format_capability_report(report, verbose=args.verbose))
+    return report
+
+
+def _confirm_pip_install(packages: list[str], *, lang: str, machine: bool) -> bool:
+    if not sys.stdin or not sys.stdin.isatty():
+        if not machine:
+            notice = (
+                "Aborted --fix: stdin is not interactive; rerun with --yes to install automatically.\n"
+                if lang == "en"
+                else "已取消 --fix：标准输入非交互，如需自动安装请加 --yes。\n"
+            )
+            sys.stderr.write(notice)
+            sys.stderr.flush()
+        return False
+    pkg_list = ", ".join(packages)
+    prompt = (
+        f"Install missing Python packages ({pkg_list}) with pip? [y/N] "
+        if lang == "en"
+        else f"是否使用 pip 安装缺失的 Python 依赖 ({pkg_list})？[y/N] "
+    )
+    try:
+        if machine:
+            sys.stderr.write(prompt)
+            sys.stderr.flush()
+            answer = sys.stdin.readline()
+        else:
+            answer = input(prompt)
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    if args.fix and args.offline:
+        raise ValueError("--fix cannot be combined with --offline; offline checks must not access the network")
+    root = _project(args)
+    report = _evaluate_doctor_report(root, stage=args.stage)
+    if args.fix:
+        missing_packages = [
+            PIP_PACKAGES.get(str(row["name"]), str(row["name"]))
+            for row in report["capabilities"]
+            if row.get("kind") == "python_dependency" and row.get("status") != "available"
+        ]
+        if missing_packages and (args.yes or _confirm_pip_install(missing_packages, lang=args.lang, machine=args.json)):
+            completed = subprocess.run(
+                [sys.executable, "-m", "pip", "install", *missing_packages],
+                text=True,
+                capture_output=args.json,
+                check=False,
+            )
+            importlib.invalidate_caches()
+            report = _evaluate_doctor_report(root, stage=args.stage)
+            if completed.returncode != 0:
+                report["errors"].append(f"pip install failed with exit code {completed.returncode}")
+                report["ok"] = False
+    _emit(
+        report,
+        machine=args.json,
+        human=format_capability_report(report, verbose=args.verbose, lang=args.lang, repo_root=REPO_ROOT),
+    )
     return 0 if report["ok"] else 1
 
 
@@ -1519,6 +1587,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--offline", action="store_true", help="reserved compatibility flag; does not download anything")
     doctor.add_argument("--verbose", action="store_true", help="show missing capabilities for later stages and optional routes")
     doctor.add_argument("--stage", choices=DOCTOR_STAGES, help="report only the capabilities required by one workflow stage")
+    doctor.add_argument("--lang", choices=("zh", "en"), default="zh", help="output language for human-readable report (zh or en)")
+    doctor.add_argument("--fix", action="store_true", help="interactively install missing Python dependencies via pip and re-check")
+    doctor.add_argument("--yes", "-y", action="store_true", help="confirm --fix installation without prompting")
     questions = sub.add_parser("questions", help="read declared question tasks, validation evidence and paper locations")
     _add_common(questions)
     questions.add_argument("--question", help="filter an explicitly declared question id, such as q2")

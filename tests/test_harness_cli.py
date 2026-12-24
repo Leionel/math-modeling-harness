@@ -329,6 +329,22 @@ class HarnessCliTest(unittest.TestCase):
         self.assertIn("AI usage is explicitly and consistently declared (current: `unknown`)", checklist)
         self.assertIn("does not assert submission readiness", checklist)
 
+    def test_cli_error_formats_plain_text_in_human_mode_and_json_in_machine_mode(self) -> None:
+        self.init()
+        human = self.run_cli("check", "M1", "--project", str(self.project), "--profile", "submission")
+        self.assertEqual(human.returncode, 2)
+        self.assertIn("Error: ", human.stdout)
+        self.assertIn("conflicts with the manifest-owned preset", human.stdout)
+        self.assertIn("Hint: ", human.stdout)
+        self.assertNotIn('"status": "error"', human.stdout)
+
+        machine = self.run_cli("check", "M1", "--project", str(self.project), "--profile", "submission", "--json")
+        self.assertEqual(machine.returncode, 2)
+        payload = json.loads(machine.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "error")
+        self.assertTrue(any("conflicts with the manifest-owned preset" in item for item in payload["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
