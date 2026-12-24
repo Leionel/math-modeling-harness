@@ -188,17 +188,25 @@ def _dag_view(state: Any) -> dict[str, Any]:
     return result
 
 
+def _evaluate_review(state: Any) -> tuple[dict[str, Any], tuple[dict[str, Any], list[str]] | None]:
+    """Evaluate review state once so status and W2 gate share one directory scan."""
+
+    try:
+        from qa.review_evidence import evaluate_w2_review  # type: ignore
+    except ImportError:  # pragma: no cover - direct-script import edge
+        from review_evidence import evaluate_w2_review  # type: ignore
+    try:
+        summary, errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+        return summary, (summary, errors)
+    except (OSError, ValueError, TypeError) as exc:
+        return {"error": f"cannot summarize review evidence: {exc}", "perspectives": {}}, None
+
+
 def _review_view(state: Any) -> dict[str, Any]:
     """Project review state through the same evidence boundary as the W2 gate."""
 
-    try:
-        from qa.review_evidence import summarize_review  # type: ignore
-    except ImportError:  # pragma: no cover - direct-script import edge
-        from review_evidence import summarize_review  # type: ignore
-    try:
-        return summarize_review(state.root, state.preset, run_id=state.run_id, require_registration=True)
-    except (OSError, ValueError, TypeError) as exc:
-        return {"error": f"cannot summarize review evidence: {exc}", "perspectives": {}}
+    summary, _ = _evaluate_review(state)
+    return summary
 
 
 def _next_action(first_blocked: Any, pending: list[dict[str, Any]], stale: list[dict[str, Any]], review: dict[str, Any] | None = None) -> str:
@@ -386,12 +394,12 @@ def _v2_status(state: Any, *, ruleset: Mapping[str, Any] | None = None) -> dict[
     pending = _pending_checkpoints(state.manifest)
     receipts = _receipt_view(state)
     dag = _dag_view(state)
-    review = _review_view(state)
+    review, review_evaluation = _evaluate_review(state)
     gate_reports: dict[str, dict[str, Any]] = {}
     first_blocked: str | None = None
     for gate in GATE_ORDER:
         try:
-            ok, errors, warnings, evidence = _v2_gate(state, gate)
+            ok, errors, warnings, evidence = _v2_gate(state, gate, review_evaluation=review_evaluation)
         except (OSError, ValueError, TypeError, RuntimeStateError) as exc:
             ok, errors, warnings, evidence = False, [str(exc)], [], {}
         gate_reports[gate] = {
