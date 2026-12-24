@@ -286,25 +286,39 @@ def evaluate_capabilities(
     }
 
 
-def format_capability_report(report: Mapping[str, Any], *, verbose: bool = False) -> str:
+def format_capability_report(
+    report: Mapping[str, Any], *, verbose: bool = False, lang: str = "zh-CN"
+) -> str:
     """Render existing probe facts without changing their verdict or stage."""
+    from locale_utils import normalize_locale  # noqa: PLC0415
+
+    en = normalize_locale(lang) == "en-US"
     stage = report.get("stage")
     python = report["python"]
     lines = [
         f"doctor: {'OK' if report['ok'] else 'BLOCKED'}",
         f"Python: {python['path']} ({python['version']})",
-        f"检查阶段: {stage or '未指定（基础能力检查）'}；不是 Gate 判定",
+        (
+            f"Stage: {stage or 'unspecified (base capability check)'}; not a Gate verdict"
+            if en
+            else f"检查阶段: {stage or '未指定（基础能力检查）'}；不是 Gate 判定"
+        ),
     ]
     for error in report.get("errors", []):
-        lines.append(f"错误: {error}")
+        lines.append(f"{'Error' if en else '错误'}: {error}")
     missing = (report["stages"].get(stage) or {}).get("missing", [])
-    lines.append("当前阶段缺项: " + (", ".join(missing) if missing else "无" if stage else "未选择阶段"))
+    if en:
+        missing_summary = ", ".join(missing) if missing else ("none" if stage else "no stage selected")
+        lines.append(f"Missing for stage: {missing_summary}")
+    else:
+        lines.append("当前阶段缺项: " + (", ".join(missing) if missing else "无" if stage else "未选择阶段"))
     for row in report["capabilities"]:
         if row["status"] == "available":
             continue
         required = row["name"] in missing or row["name"] in {"yaml", "jsonschema"}
         if required or verbose:
-            lines.append(f"{'必需' if required else '后续/可选'}: {row['name']} ({row.get('source', '')})")
+            label = ("Required" if required else "Later/optional") if en else ("必需" if required else "后续/可选")
+            lines.append(f"{label}: {row['name']} ({row.get('source', '')})")
             guidance = str(row.get("guidance") or "")
             if row["name"] in {"yaml", "jsonschema"}:
                 package = "PyYAML" if row["name"] == "yaml" else "jsonschema"
@@ -312,20 +326,25 @@ def format_capability_report(report: Mapping[str, Any], *, verbose: bool = False
                 command = "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv) if sys.platform == "win32" else shlex.join(argv)
                 guidance = command
             if guidance:
-                lines.append(f"  处理: {guidance}")
+                lines.append(f"  {'Action' if en else '处理'}: {guidance}")
     if stage:
         for group in report["stages"][stage].get("alternative_capabilities", []):
             if "one of: " + ", ".join(group) in missing:
-                lines.append("处理: 按当前论文模板安装一种 TeX 引擎: " + ", ".join(group))
+                prefix = "Action: install one TeX engine for the current paper template: " if en else "处理: 按当前论文模板安装一种 TeX 引擎: "
+                lines.append(prefix + ", ".join(group))
     optional = [row for row in report["capabilities"] if row["status"] != "available" and row["name"] not in missing and row["name"] not in {"yaml", "jsonschema"}]
     if not verbose:
-        lines.append(f"后续/可选缺项: {len(optional)}；使用 --verbose 查看")
+        lines.append(
+            f"Later/optional missing: {len(optional)}; pass --verbose to inspect"
+            if en
+            else f"后续/可选缺项: {len(optional)}；使用 --verbose 查看"
+        )
     argv = ["harness", "doctor", "--project", str(report["project_root"]), "--offline"]
     if stage:
         argv.extend(["--stage", str(stage)])
     command = " ".join("'" + value.replace("'", "''") + "'" for value in argv) if sys.platform == "win32" else shlex.join(argv)
     # PowerShell needs the invocation operator when the executable is quoted.
-    lines.append("复查: " + ("& " if sys.platform == "win32" else "") + command)
+    lines.append(("Recheck: " if en else "复查: ") + ("& " if sys.platform == "win32" else "") + command)
     return "\n".join(lines)
 
 

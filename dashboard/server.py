@@ -101,11 +101,15 @@ def _timeline(state: dict[str, Any], receipts: list[dict[str, Any]], reviews: li
     """Merge Gate, execution, review and operator-mode facts into one trace."""
     events: list[dict[str, Any]] = []
     for receipt in receipts:
+        argv = [str(item) for item in (receipt.get("argv") or [])[:3]]
         events.append({
             "at": receipt.get("started_at"),
             "kind": "execution",
             "label": f"{receipt.get('stage')} run",
-            "detail": " ".join(str(item) for item in (receipt.get("argv") or [])[:3]),
+            "detail": " ".join(argv),
+            "stage": receipt.get("stage"),
+            "argv": argv,
+            "exit_code": receipt.get("exit_code"),
             "ok": receipt.get("exit_code") == 0,
         })
     for review in reviews:
@@ -114,6 +118,10 @@ def _timeline(state: dict[str, Any], receipts: list[dict[str, Any]], reviews: li
             "kind": "review",
             "label": f"{review.get('perspective')} ({review.get('independence_level')})",
             "detail": f"verdict={review.get('verdict')} findings={review.get('findings')}",
+            "perspective": review.get("perspective"),
+            "independence_level": review.get("independence_level"),
+            "verdict": review.get("verdict"),
+            "findings": review.get("findings"),
             "ok": review.get("verdict") == "pass",
         })
     for entry in mode_history:
@@ -122,6 +130,8 @@ def _timeline(state: dict[str, Any], receipts: list[dict[str, Any]], reviews: li
             "kind": "mode",
             "label": f"operator mode → {entry.get('mode')}",
             "detail": f"set_by={entry.get('set_by')}",
+            "mode": entry.get("mode"),
+            "set_by": entry.get("set_by"),
             "ok": True,
         })
     return sorted(events, key=lambda row: str(row.get("at") or ""))

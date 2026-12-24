@@ -1,5 +1,7 @@
 # 可执行教学流程
 
+> [English version](README.en.md) · [中文使用说明](../../references/usage/harness_walkthrough.md)
+
 从 Harness checkout 根目录复制执行；先安装 `requirements-dev.txt`。脚本会创建并保留
 唯一临时项目，不使用真实赛题项目，不覆盖已有文件。
 
