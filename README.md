@@ -5,7 +5,7 @@
 [![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![schemas: 37](https://img.shields.io/badge/JSON%20schemas-37-lightgrey)](schemas)
 
-[跳到中文说明](#公共主流程中文) · [给人看的 Harness 使用说明](references/usage/harness_walkthrough.md)
+[中文文档 (README.zh-CN.md)](README.zh-CN.md) · [Human Walkthrough](references/usage/harness_walkthrough.en.md) · [Executable Tutorial](examples/user_walkthrough/README.en.md)
 
 **A MCP-compatible multi-agent execution framework with deterministic
 verification, artifact provenance, and human oversight.**
@@ -140,158 +140,177 @@ Honest limits of the current implementation:
 | [`docs/MCP_ARCHITECTURE.md`](docs/MCP_ARCHITECTURE.md) | how an external agent reaches the Harness |
 | [`docs/DASHBOARD_DESIGN.md`](docs/DASHBOARD_DESIGN.md) | the read-only console and why it has no approve button |
 | [`examples/end_to_end/`](examples/end_to_end/README.md) | the runnable demo and its probe table |
+| [`examples/user_walkthrough/README.en.md`](examples/user_walkthrough/README.en.md) | copy-and-run executable tutorial |
 | [`evaluation/PREREGISTRATION.md`](evaluation/PREREGISTRATION.md) | the ablation design written before results |
 | [`references/router.md`](references/router.md) | progressively disclosed method detail |
-| [`references/usage/harness_walkthrough.md`](references/usage/harness_walkthrough.md) | 给人看的中文使用说明:该敲哪条命令、按什么顺序、它会留下什么 |
-| [Chinese operating guide](#公共主流程中文) | 命令、Gate、preset、迁移与排障 |
+| [`references/usage/harness_walkthrough.en.md`](references/usage/harness_walkthrough.en.md) | human-facing command order, presets, and operator modes |
+| [`README.zh-CN.md`](README.zh-CN.md) | full Chinese README and operating manual |
 
 ---
 
-<a id="公共主流程中文"></a>
+## Operating Manual
 
-## 中文：定位与运行手册
+This section is the operational surface: commands, Gate semantics, presets,
+migration, troubleshooting, and stage-scoped agent prompts.
 
-以下中文内容是操作面：命令、Gate 语义、preset、迁移、排障与 Agent 分阶段
-Prompt。英文第一屏讲的架构与边界，以本节命令为准。
+Normal usage requires only one independent `PROJECT_ROOT`, one competition
+seed (`cumcm`, `mcm_icm`, `apmcm`, or a custom YAML), and one preset (`sprint`,
+`research`, or `submission`). Underlying scripts remain available in the debug
+appendix. The Harness does not guess problem statements, fabricate results,
+upload to contest portals, or treat regression tests as proof of award-winning
+capability.
 
-这是一个证据、验证与竞赛合规 Harness。正常使用只需要一个 paper project
-root、一个比赛 seed/competition 和一个 preset；底层脚本仍保留为 debug
-appendix。Harness 不替用户猜题、伪造结果、上传比赛门户或把测试当成奖项
-能力证明。
+## 5–10 Minute Quickstart: Public Main Flow
 
-## 5–10 分钟上手：公共主流程
+The public surface converges on six actions: `init`, `status`, `prepare`,
+`execute`, `check`, and `submit`. Gates still advance by competition stage
+rather than running those six commands blindly once; every step operates on the
+same independent `PROJECT_ROOT`. Pass `--json` for machine consumers; exit
+codes always reflect factual status.
 
-公共操作面收敛为 `init`、`status`、`prepare`、`execute`、`check`、`submit`
-六类动作。Gate 仍按比赛阶段推进，而不是把六条命令机械地只跑一遍；每一步都在
-同一个独立 `PROJECT_ROOT` 中工作。机器消费者请加 `--json`，命令返回码仍表示事实状态。
+Run from the repository root:
 
-在仓库根目录运行：
-
-```powershell
-python scripts/harness.py init `
-  --project C:\work\math-q1 `
-  --competition cumcm `
+```bash
+python scripts/harness.py init \
+  --project /work/math-q1 \
+  --competition mcm_icm \
   --preset research
 
-python scripts/harness.py status --project C:\work\math-q1 --json
-python scripts/harness.py prepare M1 --project C:\work\math-q1 --json
-python scripts/harness.py check M1 --project C:\work\math-q1 --json
-python scripts/harness.py prepare P1 --project C:\work\math-q1 --json
-python scripts/harness.py execute --project C:\work\math-q1 --stage smoke `
-  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ `
+python scripts/harness.py status --project /work/math-q1 --json
+python scripts/harness.py prepare M1 --project /work/math-q1 --json
+python scripts/harness.py check M1 --project /work/math-q1 --json
+python scripts/harness.py prepare P1 --project /work/math-q1 --json
+python scripts/harness.py execute --project /work/math-q1 --stage smoke \
+  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ \
   -- python model.py
-python scripts/harness.py check P1 --project C:\work\math-q1 --json
-python scripts/harness.py submit check --project C:\work\math-q1 --json
+python scripts/harness.py check P1 --project /work/math-q1 --json
+python scripts/harness.py submit check --project /work/math-q1 --json
 ```
 
-`execute` 会捕获真实进程的 receipt；`check` 重新计算 Gate，`submit check`
-只做提交前事实核验，不会上传。W1/W2/S1 与 F1 仍按 Gate 顺序推进；具体
-阶段在 `prepare` 和 `check` 中选择。`status --json` 与 `context --json` 会返回
-`ruleset_id` 及命中文件范围；id 相同只表示可复用已有规则理解，Gate 和合同
-freshness 仍照常检查。
+`execute` captures a receipt from a real subprocess; `check` recomputes the
+Gate from disk; `submit check` runs pre-submission factual verification without
+uploading. W1/W2/S1 and F1 advance in Gate order by selecting the stage in
+`prepare` and `check`. `status --json` and `context --json` also return
+`ruleset_id` and matched file scope; matching IDs only indicate reusable rule
+understanding — Gates and contract freshness are still recomputed normally.
 
-### 需要人点头的两条动作
+CLI human-readable output (`doctor`, `questions`) automatically resolves
+`en-US` or `zh-CN` from `--lang`, `HARNESS_LANG`, or `competition_profile.json`
+while keeping `--json` payloads identical.
 
-上面的循环全是可重算的事实，机器自己就能跑。只有两处必须人参与，它们不在这六类
-动作里：
+### Two Actions That Require a Human
 
-```powershell
-# 记一次人工确认。需要人工 checkpoint 的 Gate 只认 --actor human 的行
-python scripts/harness.py checkpoint approve w1 --project C:\work\math-q1 `
-  --role "队长" --decision approve
+Everything above is recomputable fact that a machine can run. Only two actions
+require explicit human involvement and sit outside those six commands:
 
-# 声明这一程 agent 可以替你走多远
-python scripts/harness.py mode auto --project C:\work\math-q1 --set-by "你的名字"
+```bash
+# Record a human decision. Gates requiring human confirmation only accept --actor human.
+python scripts/harness.py checkpoint approve w1 --project /work/math-q1 \
+  --role "team-lead" --decision approve
+
+# Declare how far an agent is authorized to proceed on its own.
+python scripts/harness.py mode auto --project /work/math-q1 --set-by "your-name"
 ```
 
-`checkpoint approve` 追加一份哈希链化的决策 artifact，并在 `run_manifest` 里追加一行
-控制真相；`--actor agent` 表示这一条是 agent 代答的，它**不会**清掉任何需要人工确认的
-Gate。`mode` 有 `auto`（非 Gate 动作不必逐条问）和 `accept-edits`（改动逐条批）两种，
-只写入 `control.operator_mode` 及其只追加的变更史，**不放宽任何 Gate**——它的作用是让
-"全程无人监督跑完"这件事在事后无法被说成有人看过。
+`checkpoint approve` appends a hash-chained decision artifact and appends a
+control-truth row to `run_manifest`; `--actor agent` marks an agent-recorded
+row and **does not** clear any Gate that requires human confirmation. `mode`
+supports `auto` (recomputable non-Gate actions proceed without per-step prompts)
+and `accept-edits` (step-by-step approval). It writes only
+`control.operator_mode` and its append-only history and **never relaxes any
+Gate** — its purpose is ensuring an unsupervised run cannot later be
+misrepresented as human-reviewed.
 
-给人看的完整顺序、每个 preset 的边界和排障路径，见
-[使用说明](references/usage/harness_walkthrough.md)；跑起来之后用只读控制台
-`dashboard/` 看，它没有写入路径。
+For the full human command sequence, preset boundaries, and troubleshooting
+paths, see the [Human Walkthrough](references/usage/harness_walkthrough.en.md).
+Once running, observe progress in the read-only `dashboard/` console.
 
-## Advanced/compat
+## Advanced / Compatibility Commands
 
-以下入口用于分阶段 authoring、调试、审查、冻结和迁移；公共主流程仍只保留上面的
-六类动作。旧入口不会被删除，`run` 是 `execute` 的兼容别名。
+Additional entry points remain available for staged authoring, debugging,
+review, freezing, and migration; `run` remains a compatibility alias for
+`execute`.
 
-如果希望使用短命令，在本地 checkout 做 editable 安装：
+For the short `harness` command, install locally in editable mode:
 
-```powershell
+```bash
 python -m pip install -r requirements-dev.txt
 python -m pip install --no-deps -e .
 harness --help
 ```
 
-当前 `harness` console entry 支持本地 editable checkout；尚未承诺把 schemas、
-references、assets 和模板打入可独立分发的 wheel。发布型 wheel 属未来平台化
-范围，不能用一次 `pip install .` 的成功替代资源完整性验证。
+The `harness` console entry currently targets a local editable checkout;
+standalone wheel packaging of schemas, references, assets, and templates is not
+yet promised as a release distribution.
 
-`init` 只写四个最小 **machine-state** 文件：`competition_profile.json`、
-`run_manifest.json`、`artifact_dag.json`、`run_index.json`。它不创建几十个空
-JSON，也不生成不存在的 model、result、paper 或 receipt。同时它只在缺失时
-建立作者工作面：`00_PROJECT_BRIEF.md`、`01_RESEARCH_NOTES.md`、
-`02_MODEL_DECISION.md`、`03_SOLUTION_REPORT.md`、`paper/00_PAPER_PLAN.md`
-和空的 `.harness/` 分层目录；这些是待填写的工作文档，不是已经完成的研究。
-新项目会停在 M1，直到用户提供真实题面、数据边界、模型合同、验证计划和人工确认。
+`init` writes four minimal **machine-state** files: `competition_profile.json`,
+`run_manifest.json`, `artifact_dag.json`, and `run_index.json`. It does not
+create dozens of empty JSON files or fabricate nonexistent models, results,
+papers, or receipts. When missing, it scaffolds the human authoring surface
+(`00_PROJECT_BRIEF.md`, `01_RESEARCH_NOTES.md`, `02_MODEL_DECISION.md`,
+`03_SOLUTION_REPORT.md`, `paper/00_PAPER_PLAN.md`, `.harness/authoring/*.yaml`,
+and empty `.harness/` directories) in English for `en-US` competitions (such as
+`mcm_icm` and `apmcm`) or Chinese for `zh-CN` competitions (such as `cumcm`).
+A newly initialized project stays blocked at M1 until real inputs, contracts,
+validation plans, and human confirmation are supplied.
 
-### 可选：迁移 v2 control state 到隐藏目录
+### Optional: Relocate v2 Control State to `.harness/state/`
 
-为保留旧脚本兼容性，`init` 目前仍从根目录建立这四个控制文件。已有 v2 项目可先
-生成只读迁移计划，再显式执行移动：
+To preserve legacy script compatibility, `init` currently places the four
+control files at the project root. Existing v2 projects can generate a
+read-only relocation plan first, then apply it explicitly:
 
-```powershell
-python scripts/harness.py migrate --project C:\work\math-q1 --layout hidden --json
-python scripts/harness.py migrate --project C:\work\math-q1 --layout hidden --apply --json
+```bash
+python scripts/harness.py migrate --project /work/math-q1 --layout hidden --json
+python scripts/harness.py migrate --project /work/math-q1 --layout hidden --apply --json
 ```
 
-它只移动并重写这四份 mutable control document 的内部路径；不会改写 receipts、冻结
-结果、evidence 或作者文档。迁移完成后根目录不能残留同名控制文件，避免双真源；
-`status`、`prepare`、`run`、`review` 与 `model --compile` 会自动解析 `.harness/state/`。
+This moves and rewrites internal paths only for the four mutable control
+documents; receipts, frozen results, evidence, and author documents are
+untouched. No duplicate root control files may remain after migration;
+`status`, `prepare`, `run`, `review`, and `model --compile` automatically
+resolve `.harness/state/`.
 
-`init` 还把 AI 使用状态设为 `unknown`。它不会根据空数组猜测“未使用”。由人
-明确确认未使用时运行：
+`init` sets `ai_usage_state` to `unknown` rather than guessing `none` from an
+empty array. When a human explicitly confirms no AI tools were used:
 
-```powershell
-python scripts/harness.py ai confirm-none --project C:\work\math-q1 `
-  --confirmed-by team-lead --reason "已核对团队工具记录"
+```bash
+python scripts/harness.py ai confirm-none --project /work/math-q1 \
+  --confirmed-by team-lead --reason "Verified team tool logs"
 ```
 
-使用过外部 AI 时，每次用 `harness ai record` 登记工具、模型、阶段、用途、交互
-记录、采纳方式、人工修改和核验方式。Harness 自己通过 `--backend-cmd` 触发的
-review 会自动登记为 `pending`，人审后运行 `harness ai verify --usage-id ...`。
-`record` / `verify` / `confirm-none` 会同步刷新
-`.harness/views/AI_USAGE_LEDGER.md`。
-`prepare S1` 前状态必须从 `unknown` 解析为 `none` 或 `used`；未知状态或未完成人工
-核验的自动记录会阻断正式 Gate。
+When external AI tools are used, log each use with `harness ai record`
+(tool, model, stage, purpose, interaction transcript, adoption, human edits,
+and verification method). Harness-triggered `--backend-cmd` reviews are logged
+automatically as `pending` and require `harness ai verify --usage-id ...` after
+human review. `record`, `verify`, and `confirm-none` refresh
+`.harness/views/AI_USAGE_LEDGER.md`. Before `prepare S1`, `ai_usage_state` must
+be resolved to `none` or `used`; `unknown` or unverified auto-records block
+strict Gates.
 
-### Human Working Surface：先写研究，再投影机器状态
+### Human Working Surface: Author First, Project Machine State Second
 
-`validate`、`review`、`freeze`、`doctor`、`setup`、`profile`、`migrate` 以及
-`research/model/solve/paper` 等入口也继续保留。
+`validate`, `review`, `freeze`, `doctor`, `setup`, `profile`, `migrate`, and
+`research`/`model`/`solve`/`paper` remain available.
 
-作者和 Agent 日常只需要阅读根目录的 `00_PROJECT_BRIEF.md`、
-`01_RESEARCH_NOTES.md`、`02_MODEL_DECISION.md`、`03_SOLUTION_REPORT.md`，
-以及 `paper/` 与 `figures/`。它们不会被 `prepare` 覆盖。需要 JSON 消费者时，
-将明确的 YAML source block 编译为 IR，例如：
+Authors and agents primarily work in `00_PROJECT_BRIEF.md`,
+`01_RESEARCH_NOTES.md`, `02_MODEL_DECISION.md`, `03_SOLUTION_REPORT.md`,
+`paper/`, and `figures/`. None of these are overwritten by `prepare`. When a
+machine consumer needs IR, compile the explicit YAML source blocks:
 
-```powershell
-python scripts/harness.py research --project C:\work\math-q1 --json
-python scripts/harness.py model --project C:\work\math-q1 --json
-python scripts/harness.py model --project C:\work\math-q1 --compile --json
-python scripts/harness.py solve --project C:\work\math-q1 --stage smoke `
-  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ `
+```bash
+python scripts/harness.py research --project /work/math-q1 --json
+python scripts/harness.py model --project /work/math-q1 --json
+python scripts/harness.py model --project /work/math-q1 --compile --json
+python scripts/harness.py solve --project /work/math-q1 --stage smoke \
+  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ \
   -- python model.py
-python scripts/harness.py paper plan --project C:\work\math-q1 --json
-python scripts/harness.py paper plan --project C:\work\math-q1 --compile --json
-python scripts/harness.py paper section create results.q1 --role results --project C:\work\math-q1 --json
-python scripts/harness.py paper write results.q1 --project C:\work\math-q1 --json
-python scripts/harness.py figure FIG-01 --semantic-type workflow --prepare-pptx --project C:\work\math-q1 --json
-python scripts/harness.py context --stage paper:results.q1 --project C:\work\math-q1 --json
+python scripts/harness.py paper plan --project /work/math-q1 --json
+python scripts/harness.py paper plan --project /work/math-q1 --compile --json
+python scripts/harness.py paper section create results.q1 --role results --project /work/math-q1 --json
+python scripts/harness.py paper write results.q1 --project /work/math-q1 --json
+python scripts/harness.py figure FIG-01 --semantic-type workflow --prepare-pptx --project /work/math-q1 --json
+python scripts/harness.py context --stage paper:results.q1 --project /work/math-q1 --json
 ```
 
 `model --compile` creates validated JSON IR only; it does not pass M1. `solve`
@@ -299,468 +318,347 @@ without a command reports that no computation ran. Section commands scaffold
 only the named section. The figure router selects a locally inspected PPTX
 source slide for conceptual diagrams and can stage a non-overwriting editable
 copy; use `--diagram-backend drawio` only for an explicit native-XML fallback.
-Data figures remain deterministic Python, and illustrations use image generation.
-每次成功路由还会返回与 `semantic_type` 对齐的 `figure_reference_cards`；卡片只指导
-布局/编码机制，不能替代 Figure Contract 的当前题数据与证据。
+Data figures remain deterministic Python, and illustrations use image
+generation. Each routed figure also returns `figure_reference_cards` aligned
+with `semantic_type`; reference cards guide layout and visual encoding only and
+never replace the current problem's data or Figure Contract.
 
-`setup` 只生成 `.harness/views/SETUP_CARD.md`，用于核对 DSH 的 project、profile
-和阶段能力；它不会执行命令、写 Gate 或新增人工审批点。`doctor --stage` 只把当前
-阶段真正需要的缺失能力列为阻断，其他缺失工具保留为可见诊断。`status --json`
-中的 `failures_summary` 是由 Gate、receipt、DAG 和 review 状态即时派生的修复清单，
-不是新的事实源。
+`setup` writes only `.harness/views/SETUP_CARD.md` to verify project, profile,
+and stage capabilities without executing commands, writing Gates, or adding new
+approval points. `doctor --stage` blocks only on capabilities required by the
+selected stage while keeping other missing tools visible as diagnostics.
+`failures_summary` in `status --json` is derived on the fly from Gate, receipt,
+DAG, and review state rather than acting as a new source of truth.
 
+## Machine Views: Deterministic Projections for Human Review
 
-## Machine Views：给人核对的确定性投影
-
-```powershell
-python scripts/harness.py prepare M1 --project C:\work\math-q1 --json
-python scripts/harness.py prepare W1 --project C:\work\math-q1 --json
-python scripts/harness.py prepare W2 --project C:\work\math-q1 --json
-python scripts/harness.py prepare S1 --project C:\work\math-q1 --json
+```bash
+python scripts/harness.py prepare M1 --project /work/math-q1 --json
+python scripts/harness.py prepare W1 --project /work/math-q1 --json
+python scripts/harness.py prepare W2 --project /work/math-q1 --json
+python scripts/harness.py prepare S1 --project /work/math-q1 --json
 ```
 
-这些命令在 `.harness/views/` 中生成或刷新 `M1_STATE.md`、`W1_STATE.md`、
-`W2_STATE.md`、`PROJECT_BRIEF.md`、`APPENDIX_PLAN.md`、`AI_USAGE_LEDGER.md`
-和 `SUBMISSION_STATE.md`。每份文档都列出源文件 SHA-256，并明确自己只是
-projection；手改 Markdown 不会让 Gate 通过。`prepare S1` 只创建 mutable
-`submission/staging/` 与 disclosure draft，不复制到 `submission/final/`、
-不上传，也不声称 submission ready。
+These commands generate or refresh `M1_STATE.md`, `W1_STATE.md`, `W2_STATE.md`,
+`PROJECT_BRIEF.md`, `APPENDIX_PLAN.md`, `AI_USAGE_LEDGER.md`, and
+`SUBMISSION_STATE.md` under `.harness/views/`. Every view lists source SHA-256
+digests and marks itself as a projection; hand-editing Markdown never passes a
+Gate. `prepare S1` populates mutable `submission/staging/` and a disclosure
+draft only — it never copies to `submission/final/`, never uploads, and never
+claims `submission_ready`.
 
-继续执行时，使用同一个 project root：
+Continue execution in the same project root:
 
-```powershell
-# 真正运行并捕获 receipt；命令的 stdout/stderr/exit code 保留
-python scripts/harness.py run --project C:\work\math-q1 --stage smoke `
-  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ `
+```bash
+# Execute a real process and capture its receipt (stdout/stderr/exit code preserved)
+python scripts/harness.py run --project /work/math-q1 --stage smoke \
+  --covers-model M-Q1 --covers-question q1 --covers-contract-item EQ-Q1-OBJ \
   -- python model.py
 
-# 无 backend 时只生成 bundle 与人工路由说明；报告写好后用 --recheck 导入
-python scripts/harness.py review --project C:\work\math-q1 --json
-python scripts/harness.py review --project C:\work\math-q1 --recheck --json
+# Without a backend, emit the bundle and manual routing instructions; import later via --recheck
+python scripts/harness.py review --project /work/math-q1 --json
+python scripts/harness.py review --project /work/math-q1 --recheck --json
 
-# 可选的局部编辑审阅：只产生现有 finding，不计入 W2 独立性或必需 perspective
-python scripts/harness.py review --project C:\work\math-q1 `
+# Optional local prose review: emits findings only; does not count toward W2 independence
+python scripts/harness.py review --project /work/math-q1 \
   --human-prose --section results.q1 --json
 
-# 实际 fresh reviewer：子进程从 bundle 目录启动，执行事实写入 receipt
-python scripts/harness.py review --project C:\work\math-q1 --fresh `
-  --backend-cmd "python C:\tools\reviewer.py" `
+# Fresh reviewer: launches subprocess from the bundle directory and binds execution to a receipt
+python scripts/harness.py review --project /work/math-q1 --fresh \
+  --backend-cmd "python /tools/reviewer.py" \
   --backend-kind ai --ai-tool-name Codex --ai-model gpt-5 --ai-provider OpenAI --json
 
-# review evidence current 后，再跑完整 W2 Gate（复用既有 deterministic QA）
-python scripts/harness.py validate --project C:\work\math-q1 --strict
+# Once review evidence is current, run full W2 Gate (reusing deterministic QA)
+python scripts/harness.py validate --project /work/math-q1 --strict
 
-# 在对应人审点刷新可读投影；prepare 不等于 Gate PASS
-python scripts/harness.py prepare W1 --project C:\work\math-q1 --json
-python scripts/harness.py prepare W2 --project C:\work\math-q1 --json
-python scripts/harness.py prepare S1 --project C:\work\math-q1 --json
-
-# 结果与提交冻结仍由既有 producer 负责
-python scripts/harness.py freeze --project C:\work\math-q1 --kind results `
-  --source results.json --output frozen_results.json --run-id <run-id> `
+# Freeze results via the existing producer
+python scripts/harness.py freeze --project /work/math-q1 --kind results \
+  --source results.json --output frozen_results.json --run-id <run-id> \
   --model-contract model_contract.json --code model.py --validation validation.json
 
-python scripts/harness.py profile --project C:\work\math-q1 --json
-python scripts/harness.py doctor --project C:\work\math-q1 --json
+python scripts/harness.py profile --project /work/math-q1 --json
+python scripts/harness.py doctor --project /work/math-q1 --json
 
-# 人工完成门户提交后，只读核验门户回执与 F1 文件/官方端点绑定；不会上传
-python scripts/harness.py submit receipt --project C:\work\math-q1 `
+# After manual portal submission, verify the portal receipt against F1 files/endpoint (read-only)
+python scripts/harness.py submit receipt --project /work/math-q1 \
   --receipt submission_receipt.json --json
 ```
 
-对 Agent/CI 使用 `--json`；无 `--json` 时 review 会在 stderr 流式显示阶段
-进度，其他命令给出人类摘要。命令返回码是事实状态：无 backend 的 review
-会在等待人工报告时返回非零，这是 pending，不是已完成。`--fresh` 证明的是
-bundle、工作目录、receipt 与报告的绑定；它不是 OS 级沙箱。submission 使用
-者仍须把 backend 放在真正的新上下文/独立模型中运行。
+Use `--json` for agents and CI; without `--json`, `review` streams stage
+progress to stderr and other commands emit human summaries. Exit codes reflect
+factual status: a backend-less review waiting for a manual report returns
+non-zero (`pending`), not success. `--fresh` binds bundle, working directory,
+receipt, and report, but is not an OS sandbox; submission-grade runs still need
+a genuinely separate context or independent model.
 
-`check/validate --profile` 是兼容性断言：它只能与 manifest 已绑定的 preset
-一致，不能在检查时临时覆盖 Gate policy。正常情况下可省略该参数。
+`check`/`validate --profile` is a compatibility assertion: it must match the
+manifest's bound preset and cannot temporarily override Gate policy. Omit it in
+normal operation.
 
-Reviewer 的证据范围与独立性是两条不同轴。报告可以主动缩小
-`available_evidence_scope`，但不能超过实际绑定 artifact 所支持的范围；超出范围的
-blocker/high/medium finding 必须标为 `requires_external_check`。当前 review bundle
-最高只能确定到 `result_artifacts`；自由文本里的 `receipt`/`command` 和 reviewer
-自身的执行收据都不能证明模型可复跑。
+Reviewer evidence scope and independence are separate axes. A report may narrow
+`available_evidence_scope`, but cannot exceed what bound artifacts support;
+out-of-scope blocker/high/medium findings must be marked
+`requires_external_check`. The current review bundle supports up to
+`result_artifacts`; free-text commands or the reviewer's own execution receipt
+cannot prove model reproducibility.
 
-## 给指挥 Agent 的分阶段 Prompt
+## Stage-Scoped Prompts for Orchestrating Agents
 
-先把“公共执行约束”和当前阶段 Prompt 一起交给 Codex、Claude 或其他执行 Agent。
-三个阶段可以由不同 Agent 执行；后继 Agent 必须从 Harness 状态和落盘 artifact
-接班，不能只相信上一位的文字总结。`PROJECT_ROOT` 必须是当前赛题的独立绝对路径。
+Give the **Shared Execution Constraints** plus the active **Stage Prompt** to
+Codex, Claude Code, or another coding agent. Different agents can run different
+stages; each successor must hand off from persisted Harness state and on-disk
+artifacts rather than trusting prior prose summaries. `PROJECT_ROOT` must be an
+independent absolute path for the active problem.
 
-### 公共执行约束
+### Shared Execution Constraints
 
-这段约束适用于三个阶段。先替换开头 5 个变量，再追加一个阶段 Prompt。
+Replace the five parameters at the top, then append one stage prompt.
 
 ```text
-你要使用现有 Math Modeling Evidence Harness 完成当前阶段的证据约束任务。
+Use the existing Math Modeling Evidence Harness to complete the current stage's evidence-bound work.
 
-固定参数：
-- HARNESS_ROOT = D:\Projects\随便做做\math-modeling-skill-sion
-- PROJECT_ROOT = 当前赛题的绝对路径
-- COMPETITION = cumcm             # 可改为 mcm_icm / apmcm
+Parameters:
+- HARNESS_ROOT = <absolute path to math-modeling-harness>
+- PROJECT_ROOT = <absolute path to the current competition project>
+- COMPETITION = mcm_icm           # or cumcm / apmcm
 - PRESET = research               # sprint / research / submission
-- INPUTS = 题面、附件数据及用户给定参考资料的绝对路径
+- INPUTS = <absolute path to problem statement, data files, and user references>
 
-执行规则：
-1. 先完整读取 HARNESS_ROOT\SKILL.md，再从 references\router.md 只加载当前
-   Gate 需要的 reference；不要一次性加载所有材料。
-2. 所有 Harness 命令从 HARNESS_ROOT 执行，所有比赛 artifact 写入
-   PROJECT_ROOT。不要把论文项目写进 Harness 仓库，也不要修改 HARNESS_ROOT
-   的代码、schema 或测试。
-3. 先显式切换到 Harness 根目录：
-   Set-Location "HARNESS_ROOT"
-   若 "PROJECT_ROOT\run_manifest.json" 与 "PROJECT_ROOT\.harness\state\run_manifest.json"
-   都不存在，先运行：
-   python scripts\harness.py init --project "PROJECT_ROOT" --competition COMPETITION --preset PRESET --json
-   然后始终运行：
-   python scripts\harness.py doctor --project "PROJECT_ROOT" --offline --json
-   python scripts\harness.py status --project "PROJECT_ROOT" --json
-   已初始化项目的 doctor/status 非零表示真实阻断；不要吞掉退出码。若需迁移旧
-   v2 control state，必须先运行不带 `--apply` 的迁移计划，再取得明确授权执行。
-4. 只执行当前阶段 Prompt 指定的 Gate 区间，并保持
-   S0 -> M1 -> P1 -> P2 -> W1 -> W2 -> S1 -> F1 的先后关系。每次先读
-   status 的 first blocker，只修当前阶段内的 blocker；不得通过手改 manifest、receipt、
-   hash、DAG freshness、review verdict 或 Gate 状态来跳关。
-   在 M1/W1/W2/S1 人审前运行对应的 `python scripts\harness.py prepare <STAGE> --project "PROJECT_ROOT" --json`，
-   优先阅读 `.harness/views/PROJECT_BRIEF.md` 和阶段投影；这些 Markdown 只能帮助审阅，不能作为 PASS 证据。
-   研究和写作使用作者工作面，需机器消费时才编译或运行，并始终绑定同一 project root：
-   `python scripts\harness.py research --project "PROJECT_ROOT" --json`、
-   `python scripts\harness.py context --stage research --project "PROJECT_ROOT" --json`、
-   `python scripts\harness.py model --project "PROJECT_ROOT" --json`、
-   `python scripts\harness.py model --project "PROJECT_ROOT" --compile --json`、
-   `python scripts\harness.py solve --project "PROJECT_ROOT" --stage smoke --covers-model <MODEL_ID> --covers-question <QUESTION_ID> --covers-contract-item <EQUATION_OR_OBLIGATION_ID> -- <真实命令>`、
-   `python scripts\harness.py paper plan --project "PROJECT_ROOT" --json`、
-   `python scripts\harness.py paper write <section> --project "PROJECT_ROOT" --json` 和
-   `python scripts\harness.py context --stage paper:<section> --project "PROJECT_ROOT" --json`。
-   `model --compile` 只生成经校验的 JSON IR，不等于 M1 通过；没有真实命令的
-   `solve` 不得声称完成计算。
-   receipt、run index、stdout/stderr sidecar 与声明的输出工件必须留在 PROJECT_ROOT；
-   既有 receipt 不可覆盖。上游文件变化后可运行
-   `python scripts\harness.py solve --project "PROJECT_ROOT" --rerun-plan --changed <ARTIFACT_ID_OR_PATH> --json`
-   生成最小重跑投影；它不执行命令也不直接改 Gate，必须按计划真实重跑。
-5. 概念流程图/框架图默认走 PPTX：先用
-   `python scripts\harness.py figure FIG-01 --semantic-type workflow --prepare-pptx --project "PROJECT_ROOT" --json`
-   选择并复制仓库内已检查的参考页，再在
-   `PROJECT_ROOT\figures\FIG-01\FIG-01.pptx` 中编辑，导出并做最终纸面尺寸审查。
-   选择前先阅读 `assets\pptx_workflow\README.md` 的逐页结构/预览 catalog；如有新
-   deck，先提取每页的形状、连接关系、文字层级并生成预览，不得只凭文件名选页。
-   不得照搬参考 deck 的
-   题目文字、数据或结论。Draw.io 只在明确指定 `--diagram-backend drawio` 并说明
-   fallback 理由时使用。数据图和结果图仍必须用真实数据的确定性绘图生成；PPTX
-   图文件本身不产生 claim、receipt 或 Gate 结果。若完整 Figure Contract 路由为
-   `illustration`，且当前原生生图能力与比赛规则均已显式确认允许，Agent 应主动运行
-   `harness figure ... --request-illustration --capability available --ai-policy allowed`，
-   使用生成的 request 调宿主原生生图工具，再 `--collect-illustration` 回收；无需等待
-   用户再次提醒。能力或规则为 `unknown` 时必须停止，不得猜测许可。
-6. 遇到缺失题面/数据、官方规则未确认、命令 FAIL/ERROR、pending human
-   checkpoint、哈希漂移或证据不足，立即停止下游阶段并报告。不得编造数据、
-   文献、运行结果、最优性、因果解释、获奖概率或测试通过状态。
-7. 所有模型/代码结论必须走真实运行与 receipt；关键数字必须能从 paper claim
-   反向追到 evidence_registry -> frozen_results -> receipt/code -> raw data。
-   frozen artifact 如需改变，回到上游 Gate 生成新版本，不得原地改写。
-8. W2 的 review 命令会先运行 deterministic QA；只有 QA 通过才 dispatch reviewer：
-   - 同上下文自审：运行 `python scripts\harness.py review --project "PROJECT_ROOT" --json` 获取 routing instructions，按
-     review_report.schema.json 产出 L0 报告，再运行 `python scripts\harness.py review --project "PROJECT_ROOT" --recheck --json`；不得声称独立。
-   - 真正 fresh review：只有在独立新上下文/模型 backend 已提供时，才运行
-     python scripts\harness.py review --project "PROJECT_ROOT" --fresh
-       --backend-cmd "<独立 reviewer 命令>" --ai-tool-name "<工具>"
-       --backend-kind ai --ai-model "<模型>" --ai-provider "<提供方>" --json
-   `--fresh` 绑定 bundle/cwd/receipt/report，但不是 OS 沙箱。submission 至少
-   需要一个 current L1+ 或人工 L3 报告。open blocker/high/medium 未解决时
-   不得通过 W2；论文改动后旧报告 stale，必须重新审查。
-9. `run_manifest.ai_usage_state` 初始为 unknown。若完全未使用 AI，必须由人运行
-   `python scripts\harness.py ai confirm-none --project "PROJECT_ROOT" --confirmed-by <role> --reason "<reason>"`。
-   若使用过外部 AI，必须逐次运行 `python scripts\harness.py ai record --project "PROJECT_ROOT"`，完整填写
-   tool/model/provider、stage、purpose、prompt-summary、output-use、human-changes、
-   interaction-record、checked-by-role 和 verification-method，并绑定交互记录和人工核验。
-   Harness 触发的 reviewer 会自动写 pending 记录，人审后运行
-   `python scripts\harness.py ai verify --project "PROJECT_ROOT" --usage-id <usage-id> --checked-by-role <role> --verification-method "<method>" --human-changes "<changes>"` 完成核验。
-   不得仅因 ai_usage 为空就写“未使用”。
-10. review evidence current 后，运行：
-    python scripts\harness.py validate --project "PROJECT_ROOT" --strict
-    然后再次运行 `python scripts\harness.py status --project "PROJECT_ROOT" --json`。没有用户明确授权时，不 commit、不 push、不上传，
-    也不执行 Final Freeze。
+Rules:
+1. Read HARNESS_ROOT/SKILL.md completely, then load only the references needed for the current Gate via references/router.md.
+2. Run all Harness commands from HARNESS_ROOT and write all competition artifacts inside PROJECT_ROOT. Never write project files into HARNESS_ROOT or edit Harness code, schemas, or tests.
+3. From HARNESS_ROOT:
+   If neither PROJECT_ROOT/run_manifest.json nor PROJECT_ROOT/.harness/state/run_manifest.json exists, run:
+   python scripts/harness.py init --project "PROJECT_ROOT" --competition COMPETITION --preset PRESET --json
+   Then always run:
+   python scripts/harness.py doctor --project "PROJECT_ROOT" --offline --json
+   python scripts/harness.py status --project "PROJECT_ROOT" --json
+   Non-zero exit codes on an initialized project indicate real blockers; do not swallow them.
+4. Stay strictly within the Gate range of the active stage prompt and preserve S0 -> M1 -> P1 -> P2 -> W1 -> W2 -> S1 -> F1. Always address the first blocker reported by status; never hand-edit manifests, receipts, hashes, DAG freshness, review verdicts, or Gate states.
+   Run `prepare <STAGE>` before M1/W1/W2/S1 human reviews; projections assist review and never prove Gate PASS.
+   Compile YAML authoring sources only when a machine consumer needs IR; `model --compile` never passes M1, and `solve` without a real command never proves computation.
+   After upstream edits, run `solve --rerun-plan --changed <ID_OR_PATH> --json` and re-execute the affected runs.
+5. For conceptual diagrams/workflows, default to inspected PPTX reference slides via `harness figure <ID> --semantic-type workflow --prepare-pptx --project "PROJECT_ROOT" --json`, edit the project copy, export, and perform final paper-scale review. Use `--diagram-backend drawio` only as an explicit fallback with a stated reason. Data figures must use deterministic plotting from real data. For `illustration`-routed figures, request/collect native image generation only when both tool capability and competition AI policy are explicitly confirmed; stop if either is `unknown`.
+6. Stop downstream work and report immediately on missing inputs/data, unverified official rules, FAIL/ERROR commands, pending human checkpoints, hash drift, or insufficient evidence. Never fabricate data, citations, results, optimality, causal claims, award odds, or test status.
+7. All model/code conclusions must trace back: paper claim -> evidence_registry -> frozen_results -> receipt/code -> raw data. Never mutate frozen artifacts in place; create a new version from the upstream Gate.
+8. W2 `review` runs deterministic QA first and dispatches a reviewer only if QA passes. Same-context self-review is L0 only; submission requires at least one current L1+ or human L3 report. Editing the paper invalidates prior reviews.
+9. Resolve `ai_usage_state` from `unknown` to `none` (`harness ai confirm-none`) or `used` (`harness ai record` + `harness ai verify` for any `pending` auto-logged review entries) before strict promotion.
+10. After review evidence is current, run `harness validate --project "PROJECT_ROOT" --strict` and re-read `status --json`. Never commit, push, upload, or run Final Freeze without explicit user authorization.
 
-最终汇报必须包含：
-- 当前 preset、stage、first blocker、各 Gate 的事实状态；
-- 实际执行的完整命令及 exit code；
-- 新增/更新 artifact 的绝对路径；
-- receipt ID、selected run、frozen result、review report 与关键 hash；
-- 已通过的检查、未通过/未运行的检查、人工待办和剩余风险；
-- 概念图的 PPTX 源页、项目内编辑副本、导出文件和纸面尺寸审查状态；若使用
-  Draw.io，说明 fallback 理由；若使用原生生图，列出 request、AI 使用记录、
-  回收 hash 与科学/视觉/最终尺寸复核状态；
-- 明确区分“研究草稿完成”“W2 通过”“submission ready”“F1 已冻结”，
-  不得把前一种状态宣传成后一种。
+Final report must include:
+- Current preset, stage, first blocker, and factual Gate states;
+- Exact commands executed and exit codes;
+- Absolute paths of created/updated artifacts;
+- Receipt IDs, selected run, frozen result, review report, and key hashes;
+- Passed checks, failed/unrun checks, human todos, and residual risks;
+- Figure routing details (PPTX source/copy/export, Draw.io fallback reason, or illustration request/AI entry/hash/review status);
+- Explicit distinction between "research draft complete", "W2 passed", "submission ready", and "F1 frozen".
 ```
 
-### 阶段一：研究建模（S0 → M1）
-
-把这段追加到公共执行约束后。这个阶段只确定问题、证据和模型，不编程、不写论文正文。
+### Stage 1: Research & Modeling (S0 → M1)
 
 ```text
-当前任务是“研究建模”，工作范围止于 M1。
+Current task: "Research & Modeling", scoped up to M1 (no solver coding or paper prose yet).
 
-1. 读取题面、附件和已核验的比赛 profile，拆解子问题、输入输出、数据边界与验收目标。
-2. 在 competition profile 允许的来源范围内调研真实文献。分别记录
-   metadata_verified、content_verified 和 publication_status_checked；原文未支持的
-   论断不得写入模型依据。
-3. 比较少量可行模型，说明选择理由、假设、适用边界、失败条件和备选方案。
-4. 通过作者工作面形成可编码、可证伪的 model contract：明确符号、方程、单位、
-   参数来源、约束、目标函数、输入输出和 validation obligations。
-5. 运行
-   `python scripts\harness.py prepare M1 --project "PROJECT_ROOT" --json`，核对建模投影；
-   完成人工确认后运行
-   `python scripts\harness.py check M1 --project "PROJECT_ROOT" --profile PRESET --json`。
-   不要为了通过检查编造实现结果、receipt 或验证结论。
+1. Read the problem statement, attachments, and competition profile; decompose sub-questions, I/O, data boundaries, and acceptance criteria.
+2. Survey real literature within allowed sources, recording metadata_verified, content_verified, and publication_status_checked; never cite unsupported claims.
+3. Compare a small set of viable models with rationale, assumptions, validity boundaries, failure modes, and Plan B.
+4. Build a codable, falsifiable model contract via the authoring surface (symbols, equations, units, parameter sources, constraints, objective, I/O, and validation obligations).
+5. Run `prepare M1`, review the modeling projection, and after human confirmation run `check M1 --profile PRESET --json`. Never fabricate implementation results or receipts.
 
-阶段结束时交付：问题分析、来源登记、模型合同、验证计划、M1 状态，以及编码阶段的
-实现清单。最后用三段话回答：为什么选这些模型、如何证伪、编码 Agent 下一步做什么。
+Deliverables: problem analysis, source registry, model contract, validation plan, M1 status, and coding checklist. End with three paragraphs: why these models, how to falsify them, and what the coding agent should do next.
 ```
 
-### 阶段二：建模实现（M1 → P1 → P2）
-
-把这段追加到公共执行约束后。这个阶段消费已确认的模型合同，产出可复现结果，不写论文正文。
+### Stage 2: Modeling Implementation (M1 → P1 → P2)
 
 ```text
-当前任务是“建模实现”，从已通过的 M1 接班，工作范围止于 P2 和 Results Freeze。
+Current task: "Modeling Implementation", starting from passed M1 and scoped up to P2 and Results Freeze (no paper prose yet).
 
-1. 读取 status、model contract、validation obligations 和实现清单。建立
-   “方程/假设 → 模块/函数 → 输入输出 → 测试/诊断”的逐项映射。
-2. 实现最小可运行版本，用
-   `python scripts\harness.py solve --project "PROJECT_ROOT" --stage smoke --covers-model <MODEL_ID> --covers-question <QUESTION_ID> --covers-contract-item <CONTRACT_ITEM_ID> -- <真实命令>`
-   生成 receipt。先修复真实 smoke 失败，再运行 P1 检查；不得用 mock 输出代替运行证据。
-3. 执行 full experiments、基线、边界和失败案例，并完成独立重算。按题型补充样本外、
-   数据泄漏、敏感性、稳健性或极值验证；每个关键指标都要有单位和计算口径。
-4. 只选择可复现的 full run。完成独立验证后，先用 Harness producer 冻结结果并
-   建立 evidence registry，再运行 P2 检查；P2 要求 selected full receipt、freeze
-   receipt 和 canonical frozen results 相互绑定。上游变化必须生成新 run、receipt
-   和冻结版本。
+1. Read status, model contract, validation obligations, and implementation checklist; map equations/assumptions to modules, I/O, and diagnostics.
+2. Build a minimal runnable version and execute a real smoke run via `harness solve --stage smoke --covers-model ... --covers-question ... --covers-contract-item ... -- <command>`. Fix real failures before checking P1; never mock execution evidence.
+3. Run full experiments, baselines, boundary tests, failure cases, and independent recomputation (out-of-sample, leakage, sensitivity, robustness, or extreme-value checks with explicit units and metric definitions).
+4. Select one reproducible full run. After independent validation, freeze results with the Harness producer, build the evidence registry, and run `check P2`.
 
-阶段结束时交付：源代码、运行环境、smoke/full receipts、验证报告、selected run、
-frozen results、evidence registry 和失败边界。明确列出 P1/P2 状态，以及论文阶段
-可以声称和不能声称的内容。
+Deliverables: source code, environment, smoke/full receipts, validation report, selected run, frozen results, evidence registry, failure boundaries, P1/P2 status, and what the paper may and may not claim.
 ```
 
-### 阶段三：论文写作（P2 → W1 → W2）
-
-把这段追加到公共执行约束后。这个阶段只能消费冻结证据；提交与 F1 需要另行授权。
+### Stage 3: Paper Writing (P2 → W1 → W2)
 
 ```text
-当前任务是“论文写作”，从已通过的 P2 和冻结结果接班，工作范围止于 W2。
+Current task: "Paper Writing", starting from passed P2 and frozen results, scoped up to W2 (no S1, upload, or Final Freeze).
 
-1. 运行 `python scripts\harness.py prepare W1 --project "PROJECT_ROOT" --json`。
-   先建立整篇论文的 argument spine：每个子问题按
-   “问题 → 方法选择 → 结果 → 验证 → 局限”闭环，并完成 claim-evidence map、
-   篇幅预算、图表计划和 section brief，再检查 W1。
-2. 由一个 Paper Writer 统一写作，按需加载 writing micro-guidelines。摘要关键数字
-   只能来自 evidence registry；摘要、正文、结论和图表统一符号、单位、有效数字和术语。
-3. 主动执行 Figure Contract。每幅图先声明要证明的 claim、所用冻结数据、选择该
-   图型的理由和对应子问题。数据图走确定性绘图，机制图走 PPTX/Draw.io；只有不承载
-   定量证据的概念插图才可在规则允许时调用 Agent 原生生图。图数由 evidence coverage 决定。
-4. 删除面向机器的写作痕迹。终稿不得出现 `ANCHOR-*`、`LOC-*`、内部 claim ID、
-   TODO、Gate 名称、路由说明或给 Agent 的指令；这些标识只能留在审计 artifact 中。
-5. 初稿完成后先做 Reverse Outline；需要减少低信息复述、机械 CEEL 或重复段落节奏时，
-   可按 section 运行 `harness review --human-prose --section <id>`，只处理现有 finding
-   指定的局部范围。它不改变事实、数学、evidence scope 或 W2 independence。随后运行
-   consistency sweep、deterministic QA、数学/引用/PDF/视觉检查，再执行
-   `python scripts\harness.py prepare W2 --project "PROJECT_ROOT" --json` 和
-   `python scripts\harness.py review --project "PROJECT_ROOT" --json`。作者同上下文
-   自审只能记为 L0；论文修改后旧 review 变为 stale，必须重新检查。
-6. review evidence current 后运行
-   `python scripts\harness.py validate --project "PROJECT_ROOT" --strict`，并重新读取 status。
+1. Run `prepare W1`. Establish the argument spine (problem -> method choice -> results -> validation -> limitations), claim-evidence map, page budget, figure plan, and section briefs before checking W1.
+2. Draft cohesively with one Paper Writer. Abstract key numbers may come only from the evidence registry; keep symbols, units, significant figures, and terminology consistent across abstract, body, conclusions, and figures.
+3. Enforce Figure Contracts: declare the claim, frozen data, chart-type rationale, and sub-question for every figure. Use deterministic plotting for data figures, PPTX/Draw.io for conceptual diagrams, and native image generation only for non-quantitative illustrations when permitted.
+4. Strip all machine-facing writing traces (`ANCHOR-*`, `LOC-*`, internal claim IDs, TODOs, Gate names, routing notes, or agent instructions) from the final manuscript.
+5. Run Reverse Outline, optional local `harness review --human-prose --section <id>`, consistency sweep, deterministic QA, math/citation/PDF/visual checks, then `prepare W2` and `review`.
+6. Once review evidence is current, run `harness validate --strict` and re-read `status --json`.
 
-阶段结束时交付：论文源文件与 PDF、paper plan、claim-evidence map、figure contracts、
-QA/review 报告和未解决问题。明确区分“论文写完”“W2 通过”和“submission ready”；
-本阶段不执行 S1、上传或 Final Freeze。
+Deliverables: paper source and PDF, paper plan, claim-evidence map, figure contracts, QA/review reports, and open issues, clearly distinguishing "draft complete", "W2 passed", and "submission ready".
 ```
 
-## 目录与三层模型
+## Directory Layout & Three-Layer Ownership
 
 ```text
 project-root/
-├── 00_PROJECT_BRIEF.md         # 人类/Agent 的项目工作源
-├── 01_RESEARCH_NOTES.md        # 调研、候选与排除理由
-├── 02_MODEL_DECISION.md        # 模型决策；可显式编译为 JSON IR
-├── 03_SOLUTION_REPORT.md       # 真实运行后的求解和失败记录
-├── competition_profile.json   # 独立比赛规则合同（seed/unresolved/verified）
-├── run_manifest.json           # v2 control plane：preset、roots、policy、人审/安全
-├── artifact_dag.json           # artifact_id、依赖、生命周期、现场 freshness
-├── run_index.json              # 可重建 projection：receipt IDs 与 selection
+├── 00_PROJECT_BRIEF.md         # Human/agent project brief
+├── 01_RESEARCH_NOTES.md        # Research, candidates, and exclusions
+├── 02_MODEL_DECISION.md        # Model decisions; compiled to JSON IR when needed
+├── 03_SOLUTION_REPORT.md       # Real execution and failure log
+├── competition_profile.json    # Standalone competition rules contract (seed/unresolved/verified)
+├── run_manifest.json           # v2 control plane: preset, roots, policy, checkpoints/safety
+├── artifact_dag.json           # artifact_id, dependencies, lifecycle, live freshness
+├── run_index.json              # Rebuildable projection: receipt IDs & selection
 ├── .harness/
-│   ├── contracts/               # 新编译合同的默认位置
+│   ├── contracts/              # Default location for compiled contracts
 │   ├── receipts/ evidence/ results/ reports/ indexes/ cache/
-│   └── views/                   # prepare 产生的机器投影，不是作者文档
-├── receipts/                   # 真实进程生成；不要手写
-├── figures/                    # 每图先有 brief.md，再选择工具
-└── paper/                      # 包含 00_PAPER_PLAN.md 与 section-local drafts
+│   └── views/                  # Deterministic projections from prepare (not author docs)
+├── receipts/                   # Produced by real subprocesses; never hand-written
+├── figures/                    # Each figure starts with brief.md before selecting a backend
+└── paper/                      # Contains 00_PAPER_PLAN.md and section-local drafts
 ```
 
-三层 ownership 固定如下：
+Fixed three-layer ownership:
 
-| 层 | 真源 | 不能做什么 |
-|---|---|---|
-| execution fact | `command_receipt` | 不能用 manifest command/复制 exit code 代替 |
-| projection | `run_index` | 不能复制 argv、变成执行真源或第二 digest registry |
-| control decision | `run_manifest.control` | 不能写平铺 Gate PASS 或内嵌比赛 profile |
+| Layer | Source of truth | Prohibited |
+| --- | --- | --- |
+| execution fact | `command_receipt` | Substituting manifest command text or copied exit codes |
+| projection | `run_index` | Copying argv, acting as execution truth, or becoming a second digest registry |
+| control decision | `run_manifest.control` | Flat Gate PASS fields or embedded competition profiles |
 
-### 主链与 Gate
+### Gate Chain
 
 ```text
 S0 -> M1 -> P1 -> P2 -> W1 -> W2 -> S1 -> F1
 ```
 
-每个 Gate 只推进一个决策。M1 是可编码且可证伪的模型/验证计划；P1 是
-最小真实 smoke；P2 是 full + 独立重算 + freeze；W1 是 claim/evidence
-计划；W2 是确定性、数学、写作、PDF/视觉检查加上真实执行的 review plane
-（`harness review` 产出 `reports/review/` 下的 generated evidence；open
-blocker/high/medium 阻断 W2，除非 medium 被有理由地接受；论文改动使旧
-review stale）；S1 是当届规则和提交包；
-F1 是不可覆盖交付绑定。详细最低 I/O 见
-[Gate policy](references/workflow/gate_policy.md) 与
-[Review Execution Design](docs/REVIEW_EXECUTION_DESIGN.md)。
+Each Gate advances one decision: M1 (codable, falsifiable model and validation
+plan), P1 (minimal real smoke), P2 (full run + independent recomputation +
+freeze), W1 (claim/evidence plan), W2 (deterministic/math/writing/PDF/visual QA
+plus real review plane under `reports/review/`), S1 (current-season rules and
+submission staging), and F1 (immutable delivery binding). See
+[Gate policy](references/workflow/gate_policy.md) and
+[Review Execution Design](docs/REVIEW_EXECUTION_DESIGN.md).
 
-概念流程图/框架图默认使用仓库内已检查的 PPTX 参考页：
-[`assets/pptx_workflow`](assets/pptx_workflow/README.md)。
-`harness figure ... --prepare-pptx` 会选择参考页并只复制一次源 deck 到
-项目的 `figures/<FIG-ID>/`，后续在 PPTX 内编辑并导出/人审；它不替代
-Figure Contract、source evidence 或最终纸面尺寸检查。
+Conceptual diagrams default to inspected PPTX reference slides in
+[`assets/pptx_workflow`](assets/pptx_workflow/README.md). Five Draw.io
+archetypes (`research_framework`, `computational_pipeline`,
+`parallel_integration`, `method_architecture`, `iterative_optimization`) and
+their [native XML samples](assets/drawio/archetypes/README.md) remain available
+as an explicit fallback for native topology/XML QA:
 
-五种 Draw.io archetype（`research_framework`、`computational_pipeline`、
-`parallel_integration`、`method_architecture`、`iterative_optimization`）及其
-[原生 XML 样例](assets/drawio/archetypes/README.md) 保留为明确选择的 fallback，
-适用于需要 native topology/XML QA 的场景。数据图仍走确定性绘图，图数仍由
-evidence coverage 决定。
-
-选择 Draw.io 后可运行真实交付链黑盒检查：
-
-```powershell
-python scripts/qa/check_drawio_delivery.py --project-root C:\work\math-q1 `
-  --source figures\FIG-01\FIG-01.drawio
+```bash
+python scripts/qa/check_drawio_delivery.py --project-root /work/math-q1 \
+  --source figures/FIG-01/FIG-01.drawio
 ```
 
-它只验证 `.drawio -> PDF -> pdfinfo -> PNG render`。缺少 Draw.io 或 Poppler
-时返回 `status: not_available`，不会冒充 PASS；即使通过，也不代表图的语义、
-数据、版式或论文内最终尺寸正确。
+This checks `.drawio -> PDF -> pdfinfo -> PNG render` and reports
+`status: not_available` (never PASS) when Draw.io or Poppler is absent.
 
-## 三个 preset
+## Three Presets
 
-| preset | 用途 | 哈希/检查姿态 |
-|---|---|---|
-| `sprint` | 快速探索与最小 smoke | 保留身份、安全、人审、独立验证和显式结果 freeze；避免全量哈希 |
-| `research` | 默认正式研究链 | selected run、独立验证、完整 evidence chain、关键 I/O 选择性哈希 |
-| `submission` | 当前比赛交付 | strict math/editorial、current template/bibliography、最终 source/PDF/package 不可变 |
+| Preset | Purpose | Hash / Check Posture |
+| --- | --- | --- |
+| `sprint` | Fast exploration and minimal smoke | Preserves identity, safety, human checkpoints, independent validation, and explicit freeze; avoids full-tree hashing |
+| `research` | Default formal research chain | Selected run, independent validation, full evidence chain, selective I/O hashing |
+| `submission` | Current-season contest delivery | Strict math/editorial checks, current template/bibliography, immutable final source/PDF/package |
 
-override 只能是 allow-list capability adjustment，不能关闭 Contest Safety、
-human checkpoint、independent validation、result freeze 或 submission
-immutability，也不会形成第四种 preset。
+Overrides are allow-listed capability adjustments only; they cannot disable
+Contest Safety, human checkpoints, independent validation, result freezing, or
+submission immutability, and never create a fourth preset.
 
-## Profile 与比赛规则
+## Competition Profiles & Rules
 
-`competition_profiles/*.yaml` 是维护者 seed，不是官方规则证据。`harness
-init` 产生 standalone profile，明确为 `status: seed`；它没有 verified
-official snapshot 时，S1/submission 必须阻塞。请附上真实官方快照、URL、
-retrieval time、endpoint 和 page/AI/support/manual-check 语义，再走验证。
+`competition_profiles/*.yaml` are maintainer seeds, not official rule evidence.
+`harness init` creates a standalone profile marked `status: seed`; without a
+verified official snapshot, S1/submission remains blocked. Attach an official
+snapshot, URL, retrieval timestamp, endpoint, and page/AI/support/manual-check
+semantics before verification. Never pass a prior season's profile, blog post,
+chat log, or conservative local policy as current official rules.
 
-不要把上一届 profile、博客、聊天内容或本地保守策略冒充当届官方规则。
-local policy 可以更严格，但必须和 official rule 分开记录。
+## v1 Migration
 
-## v1 migration
+Migration is explicit and non-destructive:
 
-迁移是显式且非破坏性的：
-
-```powershell
-python scripts/harness.py migrate --project C:\work\legacy --json
+```bash
+python scripts/harness.py migrate --project /work/legacy --json
 ```
 
-默认输出 `C:\work\legacy\migration_v2\`，不覆盖源 manifest、旧
-`frozen_results`、`submission_manifest` 或历史 receipts。读取报告中的
-`migrated`、`inferred`、`unresolved`、`deprecated`、
-`manual_review_required`；出现 unresolved/manual review 时不能宣传研究或
-提交 ready。旧 command declaration 没有真实 receipt 时仍是 unresolved。
+Outputs go to `/work/legacy/migration_v2/` without overwriting legacy manifests,
+frozen results, submission manifests, or historical receipts. Inspect
+`migrated`, `inferred`, `unresolved`, `deprecated`, and
+`manual_review_required`; unresolved items prevent promoting a run to research
+or submission ready. Legacy command declarations without real receipts remain
+`unresolved`.
 
-原始入口仍可用于 debug：
+## Hash Policy & Generated Evidence
 
-```powershell
-python scripts/migrate_v1_to_v2.py --project C:\work\legacy --no-write --json
-```
-
-## Hash policy 与 generated evidence
-
-只使用 SHA-256，并让每个 artifact 只有一个 digest owner：DAG/metadata、
-command receipt、`frozen_results.results_sha256` 或最终 submission manifest。
-Status/index 可以展示 projection，但不能成为第二真源。
-
-哈希只证明字节身份，不证明 leakage、objective semantics、数学正确性、
-统计单位、因果关系或图的结论。正确顺序是：
+Use SHA-256 only, with a single digest owner per artifact (DAG/metadata,
+command receipt, `frozen_results.results_sha256`, or final submission
+manifest). Hashes prove byte identity only — never leakage safety, mathematical
+correctness, units, or causal claims. Follow:
 
 ```text
 semantic validation -> accept -> freeze -> hash binding
 ```
 
-操作者不要编辑或伪造既有 generated evidence：receipt、index、DAG freshness、frozen
-results、QA report、claim inventory、submission manifest 都必须重跑 producer。
-改动 immutable artifact 时保留旧版本，生成新版本并让 downstream Gate
-pending/fail。
+Never edit generated evidence (receipts, indexes, DAG freshness, frozen
+results, QA reports, claim inventories, or submission manifests) by hand;
+re-run the producer instead.
 
-## Migration/benchmark 边界
+## Benchmark & Precedent Boundaries
 
-回归测试只说明代码路径、契约和负向防护仍工作；它不是 capability benchmark，
-也不是数学模型已在真实赛题上泛化。当前 capability benchmark 计划保留在
-[CAPABILITY_BENCHMARK_PLAN](docs/CAPABILITY_BENCHMARK_PLAN.md)，没有四类真实赛题
-在 A0/A1/A2 同预算独立运行与 artifact 证据时，必须写“未完成”，不能写
-“已验证”。
+Regression tests prove code paths and negative guards; they are not a
+capability benchmark. The capability benchmark plan lives in
+[CAPABILITY_BENCHMARK_PLAN](docs/CAPABILITY_BENCHMARK_PLAN.md) and remains
+unexecuted until real contest problems are run under matched A0/A1/A2 budgets.
 
-往届论文已经预留隔离区：国赛放入 `references/precedents/cumcm/`，
-美赛放入 `references/precedents/mcm-icm/`，并在各自 `index.json` 登记来源、
-哈希、权利说明和处理状态。赛前只把可迁移的方法选择、验证结构、写作组织和
-Figure Contract 抽成 `references/precedents/pattern-cards/`；比赛时 Writer
-默认只加载机制卡，不长期挂载论文原文。往届论文不自动进入当前
-evidence registry、claim inventory 或 capability benchmark。完整规则见
-[`precedent_policy.md`](references/research/precedent_policy.md)。
+Prior papers are quarantined under `references/precedents/cumcm/` and
+`references/precedents/mcm-icm/` with provenance indexes; extract reusable
+mechanisms into `references/precedents/pattern-cards/` before Writer use. Raw
+precedent papers never enter current evidence registries or claim inventories.
+See [`precedent_policy.md`](references/research/precedent_policy.md).
 
 ## Troubleshooting
 
-| 现象 | 处理 |
-|---|---|
-| `status` 显示 M1 blocked | 先补真实 profile snapshot、model/evidence contract，再确认 M1 checkpoint；不要改 manifest.gates |
-| profile 是 `seed`/`unresolved` | 它不是官方规则；绑定可核验快照后重新验证 |
-| selected receipt 缺失或多个 | 按 control selection policy 重建 index；不要复制 `exit_code` |
-| DAG stale/immutable drift | 检查实际文件与 producer receipt，生成新 version 并重跑下游 Gate |
-| migrate 有 manual review | 阅读报告并由人解决 page limit、receipt、profile、artifact collision；不要手改报告为 pass |
-| CLI 报缺依赖 | `python scripts/harness.py doctor --json`；安装 `requirements-dev.txt`，然后重跑原命令 |
-| `validate` 失败 | 保存 checker 原始 stdout/stderr 和 exit code；先修 Gate 指向的 artifact，不要在论文中掩盖 |
-| `AI usage` 是 `unknown` | 真实使用过则逐次 `harness ai record`；确认完全未使用则由人 `harness ai confirm-none` |
-| reviewer AI 记录是 `pending` | 人工核对报告、证据和采纳修改后运行 `harness ai verify --usage-id ... --human-changes "..."`；即使未采纳也要明确记录，不要直接改 JSON |
-| `prepare S1` 后 final 为空 | 正常；staging 可变，只有 F1 producer 才能写 immutable final |
+| Symptom | Action |
+| --- | --- |
+| `status` shows M1 blocked | Add verified profile snapshot, model/evidence contract, and M1 human checkpoint; never edit `manifest.gates` |
+| Profile is `seed`/`unresolved` | Bind a verifiable official rules snapshot and re-check |
+| Missing or multiple selected receipts | Rebuild selection per `control.selection_policy`; never copy `exit_code` |
+| DAG stale / immutable drift | Inspect actual files and producer receipts, create a new version, and re-run downstream Gates |
+| `migrate` reports manual review | Resolve page limits, receipts, profile, or artifact collisions manually; never edit the report to pass |
+| CLI reports missing dependency | Run `python scripts/harness.py doctor --lang en-US`, install `requirements-dev.txt`, and retry |
+| `validate` fails | Keep raw checker stdout/stderr and exit code; fix the artifact named by the Gate |
+| `ai_usage_state` is `unknown` | Log real uses with `harness ai record`, or confirm none with `harness ai confirm-none` |
+| Reviewer AI entry is `pending` | After human review, run `harness ai verify --usage-id ... --human-changes "..."` |
+| `submission/final/` is empty after `prepare S1` | Expected; `staging/` is mutable and only the F1 producer writes immutable `final/` |
 
-## Debug appendix
+## Debug Appendix
 
-正常入口不需要记住底层 14 个路径参数。只在定位问题时直接运行既有脚本：
+Normal usage does not require memorizing 14 low-level path flags. Use the
+underlying checkers directly only when debugging:
 
-```powershell
-python scripts/doctor.py --offline --project-root C:\work\math-q1
-python scripts/qa/check_gates.py --manifest run_manifest.json --project-root C:\work\math-q1 --gate M1 --strict
-python scripts/qa/run_deterministic_qa.py --manifest run_manifest.json --project-root C:\work\math-q1 --output reports/deterministic_qa.json --force
-python scripts/qa/check_artifact_dag.py --dag artifact_dag.json --project-root C:\work\math-q1 --strict
+```bash
+python scripts/doctor.py --offline --project-root /work/math-q1
+python scripts/qa/check_gates.py --manifest run_manifest.json --project-root /work/math-q1 --gate M1 --strict
+python scripts/qa/run_deterministic_qa.py --manifest run_manifest.json --project-root /work/math-q1 --output reports/deterministic_qa.json --force
+python scripts/qa/check_artifact_dag.py --dag artifact_dag.json --project-root /work/math-q1 --strict
 ```
 
-底层脚本是现有 checker/producer 的调试接口；CLI 不复制 Gate policy，也不
-通过“看起来成功”覆盖它们的失败。更多合同、验证、写作、图、文献和提交
-细节从[reference router](references/router.md)按需读取。
+For full contract, validation, writing, figure, literature, and submission
+details, load on demand from the [reference router](references/router.md).
 
-## Development checks
+## Development Checks
 
-```powershell
+```bash
 python -m unittest discover -s tests -q
 python scripts/harness.py agents check
 python evaluation/redteam.py
 python -c "import json; from pathlib import Path; [json.loads(p.read_text(encoding='utf-8')) for p in Path('schemas').glob('*.schema.json')]"
-ruff check <每个改动的 .py 文件>
+ruff check <each modified .py file>
 ```
 
-仓库全量 Ruff 并非干净：有 19 条既有告警在收口提交范围之外，按约定不混进改动。
-这些命令的结果必须如实报告；没有跑过的完整回归、真实 benchmark、PDF
-视觉审查或比赛提交，不得写成已完成。
+Report actual command results honestly; unrun full regressions, real
+benchmarks, PDF visual reviews, or contest submissions must never be reported
+as complete.

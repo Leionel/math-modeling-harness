@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from _common import load_structured, rel_path, resolve_path, sha256_file, write_json_atomic
+from locale_utils import normalize_locale, project_profile_language
 from project_layout import resolve_control_path, resolve_manifest_path
 from ruleset import ruleset_fingerprint
 
@@ -316,6 +317,303 @@ AUTHORING_SOURCE_TEMPLATES: dict[str, str] = {
 """,
 }
 
+HUMAN_DOCUMENTS_EN: dict[str, str] = {
+    "00_PROJECT_BRIEF.md": """# Project Brief
+
+> Authoring document for the modeling team, not a Gate status or machine projection. Fill in the problem statement, deliverables, and known constraints before starting research.
+
+## Problem and Objectives
+
+Problem source:
+
+What actually needs to be answered:
+
+Expected deliverables:
+
+## Known Inputs
+
+- Problem statement:
+- Data / attachments:
+- Official rules snapshot:
+
+## Constraints and Risks
+
+- Time / compute resources:
+- Compliance and AI usage policy:
+- Current uncertainties:
+""",
+    "01_RESEARCH_NOTES.md": """# Research and Problem Understanding
+
+> Living research workspace. Write sources, findings, interpretation, and modeling consequences as a connected chain rather than a reading list.
+
+## 1. What the Problem Actually Asks
+
+### Q1
+
+Prompt requirement:
+
+What actually needs to be answered:
+
+Expected output form:
+
+## 2. Dependencies Across Sub-questions
+
+- Which sub-question supplies inputs to later ones:
+- Which tasks can proceed independently:
+- Shared variables or constraints across sub-questions:
+
+## 3. Initial Data Assessment
+
+Data scale:
+
+Time span:
+
+Variable types, missingness, anomalies, and leakage risks:
+
+## 4. Real-world / Mathematical Mechanism
+
+Explain which factors drive the outcome, which constraints come from reality, and whether relationships are linear, nonlinear, dynamic, spatial, or networked; do not jump straight to model names here.
+
+## 5. Research Directions
+
+### Direction A
+
+What the method is:
+
+Why it is relevant to this problem:
+
+What was found (source -> finding -> interpretation for this problem -> modeling consequence):
+
+Limitations:
+
+## 6. Candidate Method Pool
+
+| Question | Candidate Method | Reason to Keep | Primary Risk |
+|---|---|---|---|
+
+## 7. Excluded Methods
+
+Explain why each method does not fit this problem's conditions rather than writing only "too complex" or "may perform poorly."
+
+## 8. Decisions Changed by Research
+
+- Kept:
+- Removed:
+- Added:
+- Changed assumptions:
+- Highest-priority validation next:
+
+## 9. Open Questions
+
+- [ ]
+
+""",
+    "02_MODEL_DECISION.md": """# Model Selection Report
+
+> Authoring source for model decisions. When a machine consumer needs IR, maintain the structured contract in `.harness/authoring/model_contract.yaml` and run `harness model --compile`; do not hand-maintain parallel JSON.
+
+## Overall Modeling Pipeline
+
+Data -> Model A -> Intermediate Output -> Model B -> Final Decision -> Validation
+
+## Q1
+
+### 1. Objective
+
+### 2. Core Mathematical Mechanism
+
+### 3. Candidate A
+
+Principle:
+
+Why it fits:
+
+Where it does not fit:
+
+Implementation complexity:
+
+Validation method:
+
+### 4. Candidate B
+
+### 5. Candidate Comparison
+
+Compare by mathematical fit, data requirements, interpretability, robustness, time complexity, problem scale, downstream sub-question support, and contest time cost.
+
+### 6. Selected Model
+
+Primary model:
+
+Baseline:
+
+Rationale for selection:
+
+### 7. Mathematical Formulation
+
+Decision variables:
+
+Objective function:
+
+Key constraints / equations:
+
+### 8. Input / Output Interface
+
+Inputs from:
+
+How outputs feed the next sub-question:
+
+### 9. Validation Plan
+
+### 10. Failure Plan
+
+Plan B:
+
+Switch trigger:
+
+""",
+    "03_SOLUTION_REPORT.md": """# Solution and Results Report
+
+> Update incrementally after each significant smoke/full run or model change. Failures are research evidence and must not be erased; execution facts remain governed by Harness receipts.
+
+## Current Status
+
+Completed sub-questions:
+
+Still running:
+
+Failed:
+
+## Q1
+
+### 1. Actual Implementation
+
+Language, libraries, entry point, and deviations from the model selection report:
+
+### 2. Data Processing
+
+Actual data, cleaning steps, and train/validation split boundaries:
+
+### 3. Parameters and Configuration
+
+### 4. Smoke Run
+
+Purpose, outcome, and issues uncovered:
+
+### 5. Full Run
+
+Actual run, runtime, success status, and corresponding receipt:
+
+### 6. Issues Encountered During Solving
+
+Issue, root cause, fix, and rationale:
+
+### 7. Final Results
+
+### 8. Baseline / Candidate Comparison
+
+### 9. Validation
+
+Passed and failed checks:
+
+### 10. Interpretation of Results
+
+Explain the mechanism rather than repeating numbers:
+
+### 11. Validity Boundaries
+
+### 12. Results Ready for the Paper
+
+### 13. Results Not Yet Eligible for the Paper
+""",
+    "paper/00_PAPER_PLAN.md": """# Paper Director Plan
+
+> Authoring plan for drafting the paper, not a prose mirror of `paper_plan.json`. Use it to decide how the paper answers the problem, structures its argument, and exposes weak spots; when a machine consumer needs IR, maintain `.harness/authoring/paper_plan.yaml` and compile it. Neither file is a Gate fact.
+
+## 1. Central Problem
+
+What does this paper actually solve?
+
+## 2. Central Thesis
+
+What should judges remember after reading the entire paper?
+
+## 3. Argument Spine
+
+What Q1 establishes -> how it feeds Q2 -> what Q2 adds -> how later sub-questions validate or extend it -> how final recommendations follow.
+
+## 4. Sub-question Dependencies
+
+| Question | Inputs From | Primary Outputs | Feeds Into |
+|---|---|---|---|
+
+## 5. Section Roles
+
+| Section | Why It Exists | What Readers Should Believe After | Primary Evidence |
+|---|---|---|---|
+
+## 6. Model and Candidate Choices
+
+## 7. Decisive Results
+
+## 8. Required Validations to Present
+
+## 9. Figure / Table Narrative
+
+Which conclusions belong in prose versus tables or figures, and what reading question each figure or table resolves.
+
+## 10. Appendix Strategy
+
+What stays in the main body versus derivations, tables, or code moved to the appendix.
+
+## 11. Current Weaknesses
+
+- Missing evidence:
+- Weakest claim:
+- Section most at risk of generic prose:
+
+""",
+}
+
+AUTHORING_SOURCE_TEMPLATES_EN: dict[str, str] = {
+    ".harness/authoring/research_basis.yaml": """# Structured research source: fill only when a downstream consumer needs research_basis IR.
+# Compile: harness research --compile
+# research_basis:
+#   status: draft
+#   research_scope: "Problem-specific mechanism, parameter, and model evidence; do not extrapolate outside scope"
+#   discovery_candidates: []
+#   full_text_core: []
+#   excluded_items: []
+#   research_obligations: []
+#   stop_reason:
+#     kind: coverage_satisfied
+#     reason: "Core research obligations covered"
+#     residual_risk: null
+#
+# Tag each literature item with source_role (review/original_method/application_research/
+# precedent_pattern/other). full_text_core may reference only citation evidence in
+# evidence_registry with all three verification flags complete, plus inclusion_reason.
+# excluded_items must state exclusion_reason. research_obligations must explicitly set
+# critical and status (covered/gap/waived/not_applicable); covered entries require
+# evidence_ids or reason, and other statuses require a rationale. precedent_pattern
+# records structure only and must not support scientific claims, parameters, or validity.
+""",
+    ".harness/authoring/model_contract.yaml": """# Structured model contract source: maintained by authors; never hand-edit compiled JSON.
+# Compile: harness model --compile
+# model_contract:
+#   schema_version: \"1.0\"
+""",
+    ".harness/authoring/implementation_map.yaml": """# Structured implementation map source: do not duplicate receipts, frozen results, or Gate status.
+# Compile: harness solve --compile
+# implementation_map:
+#   schema_version: \"1.0\"
+""",
+    ".harness/authoring/paper_plan.yaml": """# Structured paper plan source: machine projection for W1/W2, not prose draft.
+# Compile: harness paper plan --compile
+# paper_plan:
+#   schema_version: \"1.3\"
+""",
+}
+
 HIDDEN_DIRECTORIES = (
     ".harness/authoring",
     ".harness/contracts",
@@ -365,6 +663,45 @@ SECTION_TEMPLATE = """# Section Brief
 DRAFT_TEMPLATE = """# Draft
 
 > 只撰写本节。每个结论都应说明它来自哪项模型、结果或验证；不要用未冻结结果补空白。
+"""
+
+SECTION_TEMPLATE_EN = """# Section Brief
+
+> Soft structural role: {role}. It guides drafting only and does not create a Gate, claim, or fixed question scope.
+
+## Section role
+
+## Argument scope
+
+- Type: question | cross_question | global
+- Question IDs:
+
+## Question answered by this section
+
+## What the reader should believe after reading
+
+## Upstream conclusions
+
+## Model
+
+## Required mathematical logic
+
+## Required equations
+
+## Eligible results
+
+## Eligible figures and tables
+
+## Results that must be interpreted
+
+## Scope boundaries
+
+## Prohibited claims
+"""
+
+DRAFT_TEMPLATE_EN = """# Draft
+
+> Draft this section only. Tie every claim to its model, frozen result, or validation; never fill gaps with unfrozen numbers.
 """
 
 REVIEW_TEMPLATE = """# Semantic Review
@@ -452,7 +789,22 @@ def _write_if_missing(path: Path, content: str) -> bool:
     return True
 
 
-def ensure_human_surface(root: Path) -> dict[str, list[str]]:
+def _use_english_templates(root: Path, language: str | None = None) -> bool:
+    resolved = normalize_locale(language) if language is not None else project_profile_language(root)
+    return resolved == "en-US"
+
+
+def human_documents_for(root: Path, *, language: str | None = None) -> dict[str, str]:
+    """Select Chinese or English authoring Markdown templates by competition_profile.language."""
+    return HUMAN_DOCUMENTS_EN if _use_english_templates(root, language) else HUMAN_DOCUMENTS
+
+
+def authoring_source_templates_for(root: Path, *, language: str | None = None) -> dict[str, str]:
+    """Select Chinese or English YAML authoring templates by competition_profile.language."""
+    return AUTHORING_SOURCE_TEMPLATES_EN if _use_english_templates(root, language) else AUTHORING_SOURCE_TEMPLATES
+
+
+def ensure_human_surface(root: Path, *, language: str | None = None) -> dict[str, list[str]]:
     """Create the non-destructive authoring skeleton for a project root."""
 
     created: list[str] = []
@@ -461,13 +813,13 @@ def ensure_human_surface(root: Path) -> dict[str, list[str]]:
         (root / directory).mkdir(parents=True, exist_ok=True)
     (root / "paper" / "sections").mkdir(parents=True, exist_ok=True)
     (root / "figures").mkdir(parents=True, exist_ok=True)
-    for relative, content in HUMAN_DOCUMENTS.items():
+    for relative, content in human_documents_for(root, language=language).items():
         path = root / relative
         if _write_if_missing(path, content):
             created.append(relative)
         else:
             existing.append(relative)
-    for relative, content in AUTHORING_SOURCE_TEMPLATES.items():
+    for relative, content in authoring_source_templates_for(root, language=language).items():
         path = root / relative
         if _write_if_missing(path, content):
             created.append(relative)
@@ -481,10 +833,12 @@ def ensure_section(root: Path, section_id: str, *, role: str | None = None) -> d
     normalized_role = _normalize_section_role(role)
     ensure_human_surface(root)
     section = root / "paper" / "sections" / normalized
-    brief = SECTION_TEMPLATE.format(role=normalized_role or "unspecified")
+    en = _use_english_templates(root)
+    brief = (SECTION_TEMPLATE_EN if en else SECTION_TEMPLATE).format(role=normalized_role or "unspecified")
+    draft = DRAFT_TEMPLATE_EN if en else DRAFT_TEMPLATE
     created = [
         name
-        for name, content in (("brief.md", brief), ("draft.md", DRAFT_TEMPLATE), ("review.md", REVIEW_TEMPLATE))
+        for name, content in (("brief.md", brief), ("draft.md", draft), ("review.md", REVIEW_TEMPLATE))
         if _write_if_missing(section / name, content)
     ]
     return {
@@ -502,13 +856,19 @@ def ensure_figure_brief(root: Path, figure_id: str) -> dict[str, Any]:
     directory = root / "figures" / figure_id
     created = _write_if_missing(directory / "brief.md", FIGURE_BRIEF_TEMPLATE.format(figure_id=figure_id))
     authoring_path = root / ".harness" / "authoring" / "figures" / f"{figure_id}_diagram_spec.yaml"
-    authoring_created = _write_if_missing(
-        authoring_path,
-        "# 可选 diagram_spec source；只有结构化图生产者需要时才填写。\n"
+    en = _use_english_templates(root)
+    diagram_stub = (
+        "# Optional diagram_spec source; fill only when a structured diagram producer needs it.\n"
+        f"# Compile: harness figure {figure_id} --compile\n"
+        "# diagram_spec:\n"
+        "#   schema_version: \"1.0\"\n"
+        if en
+        else "# 可选 diagram_spec source；只有结构化图生产者需要时才填写。\n"
         f"# 编译：harness figure {figure_id} --compile\n"
         "# diagram_spec:\n"
-        "#   schema_version: \"1.0\"\n",
+        "#   schema_version: \"1.0\"\n"
     )
+    authoring_created = _write_if_missing(authoring_path, diagram_stub)
     return {
         "figure_id": figure_id,
         "path": str(directory),
@@ -1353,7 +1713,9 @@ def migrate_authoring_sources(root: Path, *, apply: bool = True) -> dict[str, An
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(_authoring_yaml(plan["root_key"], candidate), encoding="utf-8")
             elif not target.is_file():
-                template = AUTHORING_SOURCE_TEMPLATES.get(_project_relative(target, project, label="authoring source"))
+                template = authoring_source_templates_for(project).get(
+                    _project_relative(target, project, label="authoring source")
+                )
                 if template is not None:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(template.rstrip() + "\n", encoding="utf-8")

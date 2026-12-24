@@ -1,6 +1,6 @@
 ---
 name: math-modeling-skill-sion
-description: 面向 CUMCM、MCM/ICM、APMCM 等数学建模竞赛的证据与合规 Harness。用于新建或迁移比赛项目、题意与模型选型、数据/验证合同、真实运行、结果冻结、证据追溯、技术写作、确定性 QA、提交检查与不可变交付；也覆盖论文科研示意图/机制图/场景图/概念图的原生 image generation 执行与回收。普通数学题且不涉及竞赛交付链时不要使用。
+description: Evidence and compliance Harness for mathematical modeling competitions such as CUMCM, MCM/ICM, and APMCM. Covers project initialization and migration, problem analysis and model selection, data/validation contracts, real execution receipts, result freezing, evidence traceability, technical writing, deterministic QA, submission checks, immutable delivery, and native image generation/collection for scientific diagrams and conceptual illustrations. Do not use for standalone textbook math problems without competition delivery obligations.
 ---
 
 # Math Modeling Evidence Harness
@@ -308,7 +308,7 @@ normal path should require one project root plus stage/preset.
 
 Read only the relevant router entry before a specialized task:
 
-- [harness walkthrough](references/usage/harness_walkthrough.md) — the human-facing, Chinese guide to command order and operator modes; read it when a person, not an agent, is driving
+- [harness walkthrough (English)](references/usage/harness_walkthrough.en.md) ([中文](references/usage/harness_walkthrough.md)) — the human-facing guide to command order and operator modes; read it when a person, not an agent, is driving
 - [reference router](references/router.md) for contracts, Gate policy,
   validation, writing, figures, literature, and submission details;
 - [artifact contracts](references/contracts/artifact_contracts.md) for

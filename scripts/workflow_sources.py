@@ -153,11 +153,17 @@ def action_details(root: Path, gate: str, message: str) -> dict[str, Any]:
         if re.search(r"(?<![\w])" + re.escape(role) + r"(?![\w])", message)
     ]
     target = matched[0] if len(matched) == 1 else None
-    names = {
+    names_zh = {
         "model_contract": "模型契约",
         "research_basis": "调研依据",
         "implementation_map": "实现映射",
         "paper_plan": "论文计划",
+    }
+    names_en = {
+        "model_contract": "model contract",
+        "research_basis": "research basis",
+        "implementation_map": "implementation map",
+        "paper_plan": "paper plan",
     }
     argv = [
         "harness",
@@ -214,12 +220,18 @@ def action_details(root: Path, gate: str, message: str) -> dict[str, Any]:
             )
             compile_argv.extend(["--research-source", research])
     return {
-        "summary_zh": f"当前 {gate.upper()} 的{names[target]}证据需要处理"
+        "summary_zh": f"当前 {gate.upper()} 的{names_zh[target]}证据需要处理"
         if target
         else f"当前 {gate.upper()} 尚未满足检查要求",
+        "summary_en": f"{gate.upper()} {names_en[target]} evidence needs attention"
+        if target
+        else f"{gate.upper()} gate requirements are not yet satisfied",
         "corrective_action_zh": "先查看对应作者源和诊断原文，修正后通过编译器生成契约，再运行复查命令。"
         if target
         else "请按诊断原文补充证据；尚无准确的源文件定位信息。",
+        "corrective_action_en": "Inspect the corresponding authoring source and reported diagnostic, update it, compile the contract, and re-run the check command."
+        if target
+        else "Supply the missing evidence indicated by the reported diagnostic; no exact authoring source locator is available.",
         "target_source_id": f"authoring:{target}" if target else None,
         "target_path": source,
         "field_pointer": None,

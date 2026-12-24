@@ -732,7 +732,9 @@
                 '"': "&quot;",
                 "'": "&#39;",
               })[c],
-          );
+          ),
+        formatInlineCode = (v) =>
+          esc(v).replace(/`([^`]+)`/g, "<code>$1</code>");
       let lang = "zh",
         theme = "light",
         view = "overview",
@@ -795,6 +797,28 @@
         ERROR: ["状态读取失败", "Status unavailable"],
         LEGACY: ["旧版状态，需迁移", "Legacy state"],
         PENDING_HUMAN: ["待人工确认", "Human decision pending"],
+        light: ["浅色", "Light"],
+        dark: ["深色", "Dark"],
+        system: ["跟随系统", "System"],
+        mutable: ["可变", "Mutable"],
+        immutable: ["不可变", "Immutable"],
+        frozen: ["已冻结", "Frozen"],
+        draft: ["草稿", "Draft"],
+        archived: ["已归档", "Archived"],
+        smoke: ["冒烟", "smoke"],
+        full: ["完整", "full"],
+        freeze: ["冻结", "freeze"],
+        validation: ["验证", "validation"],
+        qa: ["质检", "qa"],
+        review: ["评审", "review"],
+        pass: ["通过", "pass"],
+        fail: ["未通过", "fail"],
+        warn: ["警告", "warn"],
+        pending: ["待定", "pending"],
+        accepted: ["已接受", "accepted"],
+        rejected: ["已拒绝", "rejected"],
+        auto: ["自动 (auto)", "auto"],
+        "accept-edits": ["逐条确认 (accept-edits)", "accept-edits"],
       };
       const word = (k) =>
         labels[k]?.[lang === "zh" ? 0 : 1] ||
@@ -830,7 +854,13 @@
         submission: ["提交材料", "Submission"],
       };
       function chrome() {
-        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en-US";
+        document.title = tr(
+          "数模工作台 · Harness Console",
+          "Harness Console · Modeling Workspace",
+        );
+        $("nav").setAttribute("aria-label", tr("工作区导航", "Workspace"));
+        $("inspector").setAttribute("aria-label", tr("详情面板", "Details"));
         document.documentElement.dataset.theme =
           theme === "system"
             ? matchMedia("(prefers-color-scheme:dark)").matches
@@ -855,7 +885,7 @@
         $("pause").textContent = paused
           ? tr("继续刷新", "Resume")
           : tr("暂停刷新", "Pause");
-        $("theme").textContent = tr("主题：", "Theme: ") + theme;
+        $("theme").textContent = tr("主题：", "Theme: ") + word(theme);
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
         $("connection").textContent = transportError
           ? tr("连接失败，显示上次快照", "Connection failed; previous snapshot")
@@ -863,7 +893,9 @@
             ? tr("已暂停", "Paused")
             : lastFetch
               ? tr("最近重算 ", "Recomputed ") +
-                new Date(lastFetch).toLocaleTimeString()
+                new Date(lastFetch).toLocaleTimeString(
+                  lang === "zh" ? "zh-CN" : "en-US",
+                )
               : tr("读取中…", "Loading…");
         const projectPath = data?.project_root || "";
         $("project").textContent =
@@ -879,7 +911,41 @@
           : `<div class="empty">${tr("暂无记录。生成并登记对应产物后，这里会展示实际证据。", "No records. Produce and register artifacts to show evidence here.")}</div>`;
       }
       function row(kind, id, title, status, path) {
-        return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
+        const body =
+          kind === "issue"
+            ? formatInlineCode(path || "—")
+            : `<code>${esc(path || "—")}</code>`;
+        return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p>${body}</p></button>`;
+      }
+      function formatTimelineEvent(e) {
+        if (e.kind === "execution" && e.stage != null) {
+          return {
+            label: lang === "zh" ? `${word(e.stage)} 运行` : `${e.stage} run`,
+            detail: (e.argv || []).join(" ") || e.detail || "",
+          };
+        }
+        if (e.kind === "review" && e.perspective != null) {
+          return {
+            label: `${e.perspective} (${e.independence_level || "—"})`,
+            detail:
+              lang === "zh"
+                ? `结论=${word(e.verdict)} · 发现=${e.findings ?? 0}`
+                : `verdict=${e.verdict || "—"} findings=${e.findings ?? 0}`,
+          };
+        }
+        if (e.kind === "mode" && e.mode != null) {
+          return {
+            label:
+              lang === "zh"
+                ? `操作模式 → ${word(e.mode)}`
+                : `operator mode → ${e.mode}`,
+            detail:
+              lang === "zh"
+                ? `设置者：${e.set_by || "—"}`
+                : `set_by=${e.set_by || "—"}`,
+          };
+        }
+        return { label: e.label || "—", detail: e.detail || "" };
       }
       function render() {
         chrome();
@@ -923,7 +989,7 @@
               )
               .join(
                 "",
-              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
+              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${formatInlineCode(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
             list(data.blockers || [], (b, i) =>
               row(
                 "issue",
@@ -951,7 +1017,7 @@
                 "receipt",
                 i,
                 r.receipt_id,
-                `${r.stage || "—"} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
+                `${word(r.stage || "—")} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
                 r.path,
               ),
             ) +
@@ -961,16 +1027,15 @@
                 "review",
                 i,
                 r.perspective,
-                `${r.verdict || "—"} · ${r.independence_level || "—"}`,
+                `${word(r.verdict || "—")} · ${r.independence_level || "—"}`,
                 r.path,
               ),
             ) +
             `<div class="section-head"><h2>${tr("最近活动", "Recent activity")}</h2></div>` +
-            list(
-              [...(data.timeline || [])].reverse(),
-              (e) =>
-                `<div class="row"><b>${esc(e.label)}</b><p>${esc(e.at || "—")} · ${esc(e.detail)}</p></div>`,
-            );
+            list([...(data.timeline || [])].reverse(), (e) => {
+              const ev = formatTimelineEvent(e);
+              return `<div class="row"><b>${esc(ev.label)}</b><p>${esc(e.at || "—")} · ${esc(ev.detail)}</p></div>`;
+            });
         } else if (view === "model") {
           const workbench = data.question_workbench || {};
           $("content").innerHTML =
@@ -1044,7 +1109,7 @@
                 "artifact",
                 a.artifact_id,
                 a.role,
-                word(a.freshness) + " · " + a.lifecycle,
+                word(a.freshness) + " · " + word(a.lifecycle),
                 a.path,
               ),
             ) +
@@ -1096,8 +1161,19 @@
           title = tr("工作详情", "Work details");
         if (selected?.kind === "issue") {
           const b = data.blockers?.[selected.id];
-          if (b)
-            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")}</button><button data-copy="posix">${tr("复制 bash 复查", "Copy bash recheck")}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")}</button>` : ""}</div>`;
+          if (b) {
+            const summary =
+              lang === "zh"
+                ? b.action?.summary_zh || b.message
+                : b.action?.summary_en || b.action?.summary_zh || b.message;
+            const corrective =
+              lang === "zh"
+                ? b.action?.corrective_action_zh || ""
+                : b.action?.corrective_action_en ||
+                  b.action?.corrective_action_zh ||
+                  "";
+            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("解释与建议", "Explanation")}</dt><dd>${esc(summary)}<p>${esc(corrective)}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${formatInlineCode(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")}</button><button data-copy="posix">${tr("复制 bash 复查", "Copy bash recheck")}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")}</button>` : ""}</div>`;
+          }
         } else if (selected?.kind === "source") {
           const s = (data.user_sources || []).find(
             (s) => s.source_id === selected.id,
@@ -1124,7 +1200,7 @@
           const a = data.artifacts.find((a) => a.artifact_id === selected.id);
           if (a) {
             title = tr("成果详情", "Artifact details");
-            body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
+            body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(word(a.lifecycle))}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
               (a.dependencies || [])
                 .map((id) => {
                   const dep = data.artifacts.find((x) => x.artifact_id === id);
