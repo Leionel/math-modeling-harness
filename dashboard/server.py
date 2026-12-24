@@ -96,7 +96,7 @@ def _reviews(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _timeline(state: dict[str, Any], receipts: list[dict[str, Any]], reviews: list[dict[str, Any]],
+def _timeline(receipts: list[dict[str, Any]], reviews: list[dict[str, Any]],
               mode_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge Gate, execution, review and operator-mode facts into one trace."""
     events: list[dict[str, Any]] = []
@@ -223,7 +223,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "artifact_errors": artifacts.get("errors") or [],
         "receipts": receipts,
         "reviews": reviews,
-        "timeline": _timeline(state, receipts, reviews, mode_history),
+        "timeline": _timeline(receipts, reviews, mode_history),
         "ai_usage_state": manifest.get("ai_usage_state"),
         "sources": [
             "mcp:get_run_state", "mcp:list_artifacts",

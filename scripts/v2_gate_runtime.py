@@ -619,7 +619,6 @@ def _v2_gate_p1(state: Any, capabilities: Any, errors: list[str], evidence: dict
 
 def _v2_resolve_active_freeze_lineage(
     freeze: list[dict[str, Any]],
-    run_id: str,
     errors: list[str],
 ) -> list[dict[str, Any]]:
     if not freeze:
@@ -719,7 +718,7 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
         and row.get("run_id") == state.run_id
         and _v2_receipt_success(row)
     ]
-    freeze = _v2_resolve_active_freeze_lineage(all_freeze, state.run_id, errors)
+    freeze = _v2_resolve_active_freeze_lineage(all_freeze, errors)
     frozen_nodes = _v2_root_artifacts(state, "frozen_results")
     if len(frozen_nodes) != 1:
         errors.append("P2 requires exactly one canonical frozen_results artifact")

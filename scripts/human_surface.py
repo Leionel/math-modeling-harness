@@ -775,7 +775,7 @@ def _record_compile_index(
     write_json_atomic(_authoring_index_path(root), index)
 
 
-def _authoring_spec_for_role(root: Path, role: str) -> dict[str, str] | None:
+def _authoring_spec_for_role(role: str) -> dict[str, str] | None:
     """Return the source/schema mapping for a compiled role."""
 
     if role in AUTHORING_SPECS:
@@ -822,7 +822,7 @@ def _project_authoring_specs(root: Path) -> list[dict[str, str]]:
     if figures_root.is_dir():
         for brief in sorted(figures_root.glob("*/brief.md")):
             figure_id = brief.parent.name
-            spec = _authoring_spec_for_role(root, f"diagram_spec:{figure_id}")
+            spec = _authoring_spec_for_role(f"diagram_spec:{figure_id}")
             if spec is not None:
                 specs.append(spec)
     return specs
@@ -875,7 +875,7 @@ def check_authoring_freshness(root: Path) -> dict[str, Any]:
             raise ValueError("authoring compile index roles must be non-empty and unique")
         roles.add(role)
         reasons: list[str] = []
-        spec = _authoring_spec_for_role(root, role)
+        spec = _authoring_spec_for_role(role)
         if spec is None:
             reasons.append("unknown_role")
         refs = raw.get("sources")

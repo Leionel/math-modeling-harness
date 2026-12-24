@@ -19,7 +19,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R1", "stage": "freeze", "run_id": "run-1", "exit_code": 0},
         ]
         errors: list[str] = []
-        active = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        active = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertEqual(errors, [])
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0]["receipt_id"], "R1")
@@ -31,7 +31,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R3", "stage": "freeze", "run_id": "run-1", "exit_code": 0, "generation": 3, "supersedes_receipt_id": "R2"},
         ]
         errors: list[str] = []
-        active = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        active = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertEqual(errors, [])
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0]["receipt_id"], "R3")
@@ -41,7 +41,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R2", "stage": "freeze", "run_id": "run-1", "exit_code": 0, "generation": 2, "supersedes_receipt_id": "R_NONEXISTENT"},
         ]
         errors: list[str] = []
-        _ = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        _ = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertTrue(any("unknown or unsuccessful freeze receipt" in err for err in errors))
 
     def test_reject_self_loop(self) -> None:
@@ -49,7 +49,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R1", "stage": "freeze", "run_id": "run-1", "exit_code": 0, "supersedes_receipt_id": "R1"},
         ]
         errors: list[str] = []
-        _ = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        _ = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertTrue(any("cannot supersede itself" in err for err in errors))
 
     def test_reject_multiple_active_lineages_from_fork(self) -> None:
@@ -60,7 +60,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R2b", "stage": "freeze", "run_id": "run-1", "exit_code": 0, "generation": 2, "supersedes_receipt_id": "R1"},
         ]
         errors: list[str] = []
-        active = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        active = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertTrue(any("conflicting supersession" in err for err in errors))
         self.assertEqual(len(active), 0)
 
@@ -71,7 +71,7 @@ class SupersessionLineageTest(unittest.TestCase):
             {"receipt_id": "R2", "stage": "freeze", "run_id": "run-1", "exit_code": 0},
         ]
         errors: list[str] = []
-        active = _v2_resolve_active_freeze_lineage(receipts, "run-1", errors)
+        active = _v2_resolve_active_freeze_lineage(receipts, errors)
         self.assertTrue(any("exactly one active freeze lineage, found 2" in err for err in errors))
         self.assertEqual(len(active), 0)
 
