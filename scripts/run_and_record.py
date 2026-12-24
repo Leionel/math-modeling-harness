@@ -11,7 +11,6 @@ execution facts.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import platform
 import re
@@ -28,27 +27,14 @@ from typing import Any, BinaryIO
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common import load_structured, rel_path, require_within, write_json  # noqa: E402
-from profiles.artifact_projection import normalize_run_index  # noqa: E402
+from _common import load_structured, rel_path, require_within, sha256_file, write_json  # noqa: E402
+from profiles.artifact_projection import artifact_id, normalize_run_index  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from project_layout import manifest_policy_ref  # noqa: E402
 from qa.validate_contracts import validate_value  # noqa: E402
 
 
 COMMAND_RECEIPT_SCHEMA = SCRIPT_DIR.parent / "schemas" / "command_receipt.schema.json"
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _artifact_id(role: str, path: str, digest: str | None = None) -> str:
-    token = hashlib.sha256(f"{role}|{path}|{digest or 'identity'}".encode("utf-8")).hexdigest()[:20].upper()
-    return f"ART-{token}"
 
 
 def _read_manifest_schema(path: Path) -> str | None:
@@ -88,7 +74,7 @@ def _v2_ref(path: Path, root: Path, *, role: str, digest: str | None, critical: 
     relative = rel_path(path, root)
     ref: dict[str, Any] = {
         "path": relative,
-        "artifact_id": _artifact_id(role, relative, digest),
+        "artifact_id": artifact_id(role, relative, digest),
         "critical": bool(critical),
     }
     if digest:
@@ -588,7 +574,7 @@ def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, ar
     try:
         missing_outputs: list[str] = []
         output_refs: list[dict[str, Any]] = []
-        for path, existed_before in output_targets:
+        for path, _existed_before in output_targets:
             digest = sha256_file(path) if hash_io and path.is_file() else None
             output_refs.append(_v2_ref(path, root, role="run_output", digest=digest, critical=hash_io))
             if not path.is_file():
