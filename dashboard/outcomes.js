@@ -89,15 +89,15 @@ function renderOutcomes() {
         ? !f.question_ids.length
         : f.question_ids.includes(questionFilter)),
   );
-  $("content").innerHTML =
+  const parts = [
     head(
       tr("每问成果", "Question outcomes"),
       tr(
         "从小问到结果、图表和验证，保留每项成果的实际来源。",
         "Results, figures and validation for each question, with their actual sources.",
       ),
-    ) +
-    `<div class="question-switch"><button data-question="all" aria-pressed="${questionFilter === "all"}">${tr("全部小问", "All questions")}</button>${ids.map((id) => `<button data-question="${esc(id)}" aria-pressed="${questionFilter === id}"><b>${esc(id.toUpperCase())}</b><span>${fs.filter((f) => f.question_ids.includes(id)).length} ${tr("图", "figures")}</span></button>`).join("")}<button data-question="unlinked" aria-pressed="${questionFilter === "unlinked"}">${tr("未关联图", "Unlinked figures")} · ${fs.filter((f) => !f.question_ids.length).length}</button></div>` +
+    ),
+    `<div class="question-switch"><button data-question="all" aria-pressed="${questionFilter === "all"}">${tr("全部小问", "All questions")}</button>${ids.map((id) => `<button data-question="${esc(id)}" aria-pressed="${questionFilter === id}"><b>${esc(id.toUpperCase())}</b><span>${fs.filter((f) => f.question_ids.includes(id)).length} ${tr("图", "figures")}</span></button>`).join("")}<button data-question="unlinked" aria-pressed="${questionFilter === "unlinked"}">${tr("未关联图", "Unlinked figures")} · ${fs.filter((f) => !f.question_ids.length).length}</button></div>`,
     `<div class="outcome-tabs">${[
       ["all", tr("全部成果", "All outcomes")],
       ["figures", tr("图册", "Figures")],
@@ -108,31 +108,34 @@ function renderOutcomes() {
         ([id, label]) =>
           `<button data-outcome-tab="${id}" aria-pressed="${outcomeTab === id}">${label}</button>`,
       )
-      .join("")}</div>`;
+      .join("")}</div>`,
+  ];
   if (outcomeTab === "all" || outcomeTab === "results") {
     const results = questionFilter === "unlinked" ? [] : resultRows(chosen);
-    $("content").innerHTML +=
-      `<div class="section-head"><h2>${tr("结果一览", "Result summary")}</h2><span class="small muted">${results.length} ${tr("条来源记录", "source records")}</span></div>` +
-      (results.length
+    parts.push(
+      `<div class="section-head"><h2>${tr("结果一览", "Result summary")}</h2><span class="small muted">${results.length} ${tr("条来源记录", "source records")}</span></div>`,
+      results.length
         ? `<div class="result-scroll"><table class="result-table"><thead><tr><th>${tr("小问 / 指标", "Question / metric")}</th><th>${tr("数值 / 单位", "Value / unit")}</th><th>${tr("使用边界与来源", "Boundary & source")}</th></tr></thead><tbody>${results.map((r) => `<tr><td><b>${esc(r.question.toUpperCase())}</b><br>${esc(r.result?.name || r.result?.result_id || "—")}</td><td><span class="number">${esc(r.result?.display_value ?? r.result?.value ?? "—")}</span> ${esc(r.result?.unit || "")}<br><span class="small muted">${esc(r.result?.statistical_definition || "")}</span></td><td><span class="badge">${esc(r.state)}</span><p class="small">${esc(r.result?.boundary || "")}</p><code>${esc(r.path)}</code><br><code>${esc(r.receipt || "")}</code></td></tr>`).join("")}</tbody></table></div>`
-        : `<div class="empty">${tr("没有明确关联的结果。先完成真实执行并登记来源。", "No explicitly linked results. Run the model and register its sources.")}</div>`) +
-      `<p class="outcome-note small">${tr("探索结果用于排查和比较；进入论文仍须满足冻结、验证及写作证据要求。来源变更时不展示旧回执绑定的数值。", "Explore and compare results here; paper use still requires frozen, validated writer evidence. Changed sources supply no receipt-bound values.")}</p>`;
+        : `<div class="empty">${tr("没有明确关联的结果。先完成真实执行并登记来源。", "No explicitly linked results. Run the model and register its sources.")}</div>`,
+      `<p class="outcome-note small">${tr("探索结果用于排查和比较；进入论文仍须满足冻结、验证及写作证据要求。来源变更时不展示旧回执绑定的数值。", "Explore and compare results here; paper use still requires frozen, validated writer evidence. Changed sources supply no receipt-bound values.")}</p>`,
+    );
   }
   if (outcomeTab === "all" || outcomeTab === "figures") {
-    $("content").innerHTML +=
-      `<div class="section-head"><h2>${tr("本问图册", "Question figures")}</h2><span class="small muted">${figures.length} ${tr("项图约", "figure briefs")}</span></div>` +
-      (figures.length
+    parts.push(
+      `<div class="section-head"><h2>${tr("本问图册", "Question figures")}</h2><span class="small muted">${figures.length} ${tr("项图约", "figure briefs")}</span></div>`,
+      figures.length
         ? `<div class="atlas">${figures
             .map((f) => {
               const index = f.previews.findIndex((p) => p.exists && p.raster);
               return `<button class="figure-tile" data-kind="figure" data-id="${esc(f.figure_id)}" aria-pressed="${selection?.kind === "figure" && selection.id === f.figure_id}"><div class="figure-sheet">${index >= 0 ? `<img loading="lazy" src="${figureURL(f, index)}" alt="${esc(f.message || f.figure_id)}">` : `<div class="empty-figure"><strong>${esc(f.figure_id)}</strong>${tr("尚无可预览图片", "No preview image yet")}</div>`}</div><div class="figure-copy"><span class="badge">${esc(figureWord(f.kind))}</span><span class="badge">${esc(f.question_ids.join(" · ") || tr("未关联小问", "Unlinked"))}</span><h2>${esc(f.message || f.purpose || f.figure_id)}</h2><p class="small muted">${esc(f.figure_id)} · ${esc(figureWord(f.review_status))}${f.prompt ? " · " + tr("可复制生图 prompt", "Prompt available") : ""}</p></div></button>`;
             })
             .join("")}</div>`
-        : `<div class="empty">${tr("本问还没有图约。通过论文计划的 claim_ids 关联小问；未关联图保留在独立入口。", "No linked figure briefs. Link through paper-plan claims; unlinked briefs remain separate.")}</div>`);
+        : `<div class="empty">${tr("本问还没有图约。通过论文计划的 claim_ids 关联小问；未关联图保留在独立入口。", "No linked figure briefs. Link through paper-plan claims; unlinked briefs remain separate.")}</div>`,
+    );
   }
-  if (outcomeTab === "all" || outcomeTab === "validation")
-    $("content").innerHTML +=
-      `<div class="section-head"><h2>${tr("验证与论文边界", "Validation & writing boundaries")}</h2></div>` +
+  if (outcomeTab === "all" || outcomeTab === "validation") {
+    parts.push(
+      `<div class="section-head"><h2>${tr("验证与论文边界", "Validation & writing boundaries")}</h2></div>`,
       list(questionFilter === "unlinked" ? [] : chosen, (q) =>
         row(
           "question",
@@ -143,7 +146,10 @@ function renderOutcomes() {
             .map((v) => v.obligation_id + "=" + v.status)
             .join(" · "),
         ),
-      );
+      ),
+    );
+  }
+  $("content").innerHTML = parts.join("");
 }
 function inspectFigure(id) {
   const f = (data.figures || []).find((f) => f.figure_id === id);

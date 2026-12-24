@@ -745,6 +745,8 @@
         paused = false,
         busy = false,
         lastFetch = null,
+        lastSnapshotText = null,
+        searchTimer = null,
         transportError = "",
         previewBlob = null;
       try {
@@ -881,188 +883,227 @@
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
       }
+      function artifactListHtml() {
+        const arts = data?.artifacts || [];
+        const visible = arts
+          .filter((a) =>
+            view === "paper"
+              ? ["paper", "figures"].includes(category(a))
+              : view === "model"
+                ? /model|problem|data_contract|implementation/.test(a.role)
+                : filter === "all" || category(a) === filter,
+          )
+          .filter((a) =>
+            [a.path, a.role, a.artifact_id]
+              .join(" ")
+              .toLowerCase()
+              .includes(query.toLowerCase()),
+          );
+        return list(visible, (a) =>
+          row(
+            "artifact",
+            a.artifact_id,
+            a.role,
+            word(a.freshness) + " · " + a.lifecycle,
+            a.path,
+          ),
+        );
+      }
+      function renderArtifactList() {
+        const container = $("artifact-list");
+        if (container) container.innerHTML = artifactListHtml();
+      }
       function render() {
+        clearTimeout(searchTimer);
         chrome();
-        $("error").innerHTML = transportError
-          ? `<div class="error-banner">${esc(transportError)}</div>`
-          : "";
+        const errorParts = [];
+        if (transportError)
+          errorParts.push(
+            `<div class="error-banner">${esc(transportError)}</div>`,
+          );
         if (!data) {
+          $("error").innerHTML = errorParts.join("");
           $("content").innerHTML =
             `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
           return;
         }
         if (data.status_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`;
+          errorParts.push(
+            `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`,
+          );
         if (data.source_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`;
+          errorParts.push(
+            `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`,
+          );
         if (data.figure_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`;
+          errorParts.push(
+            `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`,
+          );
+        $("error").innerHTML = errorParts.join("");
         const arts = data.artifacts || [],
           blocked = String(data.first_blocked_gate || "").toUpperCase();
-        if (view === "overview") {
-          $("content").innerHTML =
-            head(
-              data.gate_status === "ERROR"
-                ? tr("先恢复项目状态读取", "Restore project state first")
-                : blocked
-                  ? tr("先完成", "Complete ") + esc(name(blocked))
-                  : esc(word(data.gate_status)),
-              tr(
-                "当前工作和后续人工确认分开呈现。",
-                "Current work and later human decisions are shown separately.",
-              ),
-            ) +
-            `<div class="rail">${(data.gates || [])
-              .filter((g) => names[g.gate])
-              .map(
-                (g) =>
-                  `<div class="step ${esc(g.state)}"><b>${esc(name(g.gate))}</b><small>${g.gate} · ${esc(word(g.state))}</small></div>`,
-              )
-              .join(
-                "",
-              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
-            list(data.blockers || [], (b, i) =>
-              row(
-                "issue",
-                i,
-                b.message,
-                String(b.gate || "").toUpperCase(),
-                b.next_action,
-              ),
-            ) +
-            `<div class="section-head"><h2>${tr("待人工确认", "Pending human decisions")}</h2></div><p class="muted">${esc((data.pending_human_checkpoints || []).join(" · ") || tr("暂无待确认项", "None reported"))}</p><p class="muted small">${tr("先处理当前 Gate 的证据诊断；后续人工确认不代表现在应批准。", "Resolve current gate evidence first. Later decisions are not instructions to approve now.")}</p>`;
-        } else if (view === "outcomes") {
+        if (view === "outcomes") {
           renderOutcomes();
-        } else if (view === "runs") {
-          $("content").innerHTML =
-            head(
-              tr("执行与验证证据", "Execution & review evidence"),
-              tr(
-                "回执、选用结果和评审报告按真实记录展示。",
-                "Receipts, selection and reviews from recorded evidence.",
-              ),
-            ) +
-            `<div class="section-head"><h2>${tr("执行回执", "Execution receipts")}</h2></div>` +
-            list(data.receipts || [], (r, i) =>
-              row(
-                "receipt",
-                i,
-                r.receipt_id,
-                `${r.stage || "—"} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
-                r.path,
-              ),
-            ) +
-            `<div class="section-head"><h2>${tr("评审", "Reviews")}</h2></div>` +
-            list(data.reviews || [], (r, i) =>
-              row(
-                "review",
-                i,
-                r.perspective,
-                `${r.verdict || "—"} · ${r.independence_level || "—"}`,
-                r.path,
-              ),
-            ) +
-            `<div class="section-head"><h2>${tr("最近活动", "Recent activity")}</h2></div>` +
-            list(
-              [...(data.timeline || [])].reverse(),
-              (e) =>
-                `<div class="row"><b>${esc(e.label)}</b><p>${esc(e.at || "—")} · ${esc(e.detail)}</p></div>`,
-            );
-        } else if (view === "model") {
-          const workbench = data.question_workbench || {};
-          $("content").innerHTML =
-            head(
-              tr("题目与模型", "Problem & models"),
-              tr(
-                "按明确的小问标识查看任务、模型、执行产物、验证和论文边界。",
-                "Explicit question links connect tasks, models, outputs, validation and paper boundaries.",
-              ),
-            ) +
-            list(workbench.questions || [], (q) =>
-              row(
-                "question",
-                q.question_id,
-                q.question_id.toUpperCase() + " · " + q.task,
-                q.model_source_stale
-                  ? tr("作者源已变更", "Source changed")
-                  : tr("合同声明", "Contract declaration"),
-                q.outputs.join(" · "),
-              ),
-            ) +
-            `<div class="section-head"><h2>${tr("作者文件", "Authoring sources")}</h2></div>` +
-            sourceRows(["authoring", "reasoning"]);
-          if (workbench.errors?.length)
-            $("content").innerHTML +=
-              `<div class="error-banner">${workbench.errors.map(esc).join("<br>")}</div>`;
-        } else if (view === "settings") {
-          $("content").innerHTML =
-            head(
-              tr("环境与事实来源", "Environment & fact sources"),
-              tr(
-                "自动模式是授权声明；这里不表示后台执行器正在运行。",
-                "Auto mode declares authorization; it does not indicate a running executor.",
-              ),
-            ) +
-            `<div class="rows"><div class="row">${tr("项目根目录", "Project root")}<p><code>${esc(data.project_root)}</code></p></div><div class="row">${tr("当前阶段 / 模式", "Stage / mode")}<p>${esc(data.stage || "—")} / ${esc(data.operator_mode || "—")}</p></div><div class="row">${tr("状态退出码", "Status exit code")}<p>${esc(data.status_exit_code ?? "—")}</p></div>${(data.sources || []).map((s) => `<div class="row"><code>${esc(s)}</code></div>`).join("")}</div><details><summary>${tr("完整机器快照", "Full machine snapshot")}</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>`;
         } else {
-          let visible = arts
-            .filter((a) =>
-              view === "paper"
-                ? ["paper", "figures"].includes(category(a))
-                : view === "model"
-                  ? /model|problem|data_contract|implementation/.test(a.role)
-                  : filter === "all" || category(a) === filter,
-            )
-            .filter((a) =>
-              [a.path, a.role, a.artifact_id]
-                .join(" ")
-                .toLowerCase()
-                .includes(query.toLowerCase()),
+          const contentParts = [];
+          if (view === "overview") {
+            contentParts.push(
+              head(
+                data.gate_status === "ERROR"
+                  ? tr("先恢复项目状态读取", "Restore project state first")
+                  : blocked
+                    ? tr("先完成", "Complete ") + esc(name(blocked))
+                    : esc(word(data.gate_status)),
+                tr(
+                  "当前工作和后续人工确认分开呈现。",
+                  "Current work and later human decisions are shown separately.",
+                ),
+              ),
+              `<div class="rail">${(data.gates || [])
+                .filter((g) => names[g.gate])
+                .map(
+                  (g) =>
+                    `<div class="step ${esc(g.state)}"><b>${esc(name(g.gate))}</b><small>${g.gate} · ${esc(word(g.state))}</small></div>`,
+                )
+                .join(
+                  "",
+                )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>`,
+              list(data.blockers || [], (b, i) =>
+                row(
+                  "issue",
+                  i,
+                  b.message,
+                  String(b.gate || "").toUpperCase(),
+                  b.next_action,
+                ),
+              ),
+              `<div class="section-head"><h2>${tr("待人工确认", "Pending human decisions")}</h2></div><p class="muted">${esc((data.pending_human_checkpoints || []).join(" · ") || tr("暂无待确认项", "None reported"))}</p><p class="muted small">${tr("先处理当前 Gate 的证据诊断；后续人工确认不代表现在应批准。", "Resolve current gate evidence first. Later decisions are not instructions to approve now.")}</p>`,
             );
-          $("content").innerHTML =
-            head(
-              words[view][lang === "zh" ? 0 : 1],
-              tr(
-                "已登记产物的新鲜度与冻结状态分别展示。文件存在不等于验收通过。",
-                "Freshness and lifecycle are separate. File existence is not acceptance.",
+          } else if (view === "runs") {
+            contentParts.push(
+              head(
+                tr("执行与验证证据", "Execution & review evidence"),
+                tr(
+                  "回执、选用结果和评审报告按真实记录展示。",
+                  "Receipts, selection and reviews from recorded evidence.",
+                ),
               ),
-            ) +
-            (view === "results"
-              ? `<div class="cards">${Object.keys(groups)
-                  .map(
-                    (k) =>
-                      `<button class="card" data-filter="${k}" aria-pressed="${filter === k}"><span class="muted">${groups[k][lang === "zh" ? 0 : 1]}</span><strong>${arts.filter((a) => category(a) === k).length}</strong><span class="small muted">${tr("已登记", "registered")}</span></button>`,
-                  )
-                  .join("")}</div>`
-              : "") +
-            `<div class="search"><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}</div>` +
-            list(visible, (a) =>
-              row(
-                "artifact",
-                a.artifact_id,
-                a.role,
-                word(a.freshness) + " · " + a.lifecycle,
-                a.path,
+              `<div class="section-head"><h2>${tr("执行回执", "Execution receipts")}</h2></div>`,
+              list(data.receipts || [], (r, i) =>
+                row(
+                  "receipt",
+                  i,
+                  r.receipt_id,
+                  `${r.stage || "—"} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
+                  r.path,
+                ),
               ),
-            ) +
-            `<p class="muted small" style="margin-top:16px">${tr("逐问成果需要显式题目—模型—验证—论文关联；缺少关联时保留未知，不按文件名推测。", "Question-level outcomes require explicit problem–model–validation–paper links; missing links remain unknown.")}</p>`;
-          if (data.artifact_errors?.length)
-            $("content").innerHTML +=
-              `<div class="error-banner">${data.artifact_errors.map(esc).join("<br>")}</div>`;
+              `<div class="section-head"><h2>${tr("评审", "Reviews")}</h2></div>`,
+              list(data.reviews || [], (r, i) =>
+                row(
+                  "review",
+                  i,
+                  r.perspective,
+                  `${r.verdict || "—"} · ${r.independence_level || "—"}`,
+                  r.path,
+                ),
+              ),
+              `<div class="section-head"><h2>${tr("最近活动", "Recent activity")}</h2></div>`,
+              list(
+                [...(data.timeline || [])].reverse(),
+                (e) =>
+                  `<div class="row"><b>${esc(e.label)}</b><p>${esc(e.at || "—")} · ${esc(e.detail)}</p></div>`,
+              ),
+              `<div class="section-head"><h2>${tr("执行日志", "Execution logs")}</h2></div>`,
+              sourceRows(["log"]),
+              `<div class="section-head"><h2>${tr("待审版本绑定", "Reviewed version bindings")}</h2></div>`,
+              sourceRows(["reviewed_version"]),
+            );
+          } else if (view === "model") {
+            const workbench = data.question_workbench || {};
+            contentParts.push(
+              head(
+                tr("题目与模型", "Problem & models"),
+                tr(
+                  "按明确的小问标识查看任务、模型、执行产物、验证和论文边界。",
+                  "Explicit question links connect tasks, models, outputs, validation and paper boundaries.",
+                ),
+              ),
+              list(workbench.questions || [], (q) =>
+                row(
+                  "question",
+                  q.question_id,
+                  q.question_id.toUpperCase() + " · " + q.task,
+                  q.model_source_stale
+                    ? tr("作者源已变更", "Source changed")
+                    : tr("合同声明", "Contract declaration"),
+                  q.outputs.join(" · "),
+                ),
+              ),
+              `<div class="section-head"><h2>${tr("作者文件", "Authoring sources")}</h2></div>`,
+              sourceRows(["authoring", "reasoning"]),
+            );
+            if (workbench.errors?.length)
+              contentParts.push(
+                `<div class="error-banner">${workbench.errors.map(esc).join("<br>")}</div>`,
+              );
+          } else if (view === "settings") {
+            contentParts.push(
+              head(
+                tr("环境与事实来源", "Environment & fact sources"),
+                tr(
+                  "自动模式是授权声明；这里不表示后台执行器正在运行。",
+                  "Auto mode declares authorization; it does not indicate a running executor.",
+                ),
+              ),
+              `<div class="rows"><div class="row">${tr("项目根目录", "Project root")}<p><code>${esc(data.project_root)}</code></p></div><div class="row">${tr("当前阶段 / 模式", "Stage / mode")}<p>${esc(data.stage || "—")} / ${esc(data.operator_mode || "—")}</p></div><div class="row">${tr("状态退出码", "Status exit code")}<p>${esc(data.status_exit_code ?? "—")}</p></div>${(data.sources || []).map((s) => `<div class="row"><code>${esc(s)}</code></div>`).join("")}</div><details id="snapshot-details"><summary>${tr("完整机器快照", "Full machine snapshot")}</summary><pre></pre></details>`,
+            );
+          } else {
+            contentParts.push(
+              head(
+                words[view][lang === "zh" ? 0 : 1],
+                tr(
+                  "已登记产物的新鲜度与冻结状态分别展示。文件存在不等于验收通过。",
+                  "Freshness and lifecycle are separate. File existence is not acceptance.",
+                ),
+              ),
+              view === "results"
+                ? `<div class="cards">${Object.keys(groups)
+                    .map(
+                      (k) =>
+                        `<button class="card" data-filter="${k}" aria-pressed="${filter === k}"><span class="muted">${groups[k][lang === "zh" ? 0 : 1]}</span><strong>${arts.filter((a) => category(a) === k).length}</strong><span class="small muted">${tr("已登记", "registered")}</span></button>`,
+                    )
+                    .join("")}</div>`
+                : "",
+              `<div class="search"><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}</div>`,
+              `<div id="artifact-list">${artifactListHtml()}</div>`,
+              `<p class="muted small" style="margin-top:16px">${tr("逐问成果需要显式题目—模型—验证—论文关联；缺少关联时保留未知，不按文件名推测。", "Question-level outcomes require explicit problem–model–validation–paper links; missing links remain unknown.")}</p>`,
+            );
+            if (data.artifact_errors?.length)
+              contentParts.push(
+                `<div class="error-banner">${data.artifact_errors.map(esc).join("<br>")}</div>`,
+              );
+            if (view === "paper")
+              contentParts.push(
+                `<div class="section-head"><h2>${tr("实际论文源", "Actual paper sources")}</h2></div>`,
+                sourceRows(["paper_source"]),
+              );
+          }
+          $("content").innerHTML = contentParts.join("");
+          if (view === "settings") {
+            const snapshotDetails = $("snapshot-details");
+            if (snapshotDetails) {
+              snapshotDetails.addEventListener("toggle", () => {
+                if (snapshotDetails.open) {
+                  const pre = snapshotDetails.querySelector("pre");
+                  if (pre && !pre.textContent) {
+                    pre.textContent = JSON.stringify(data, null, 2);
+                  }
+                }
+              });
+            }
+          }
         }
-        if (view === "runs")
-          $("content").innerHTML +=
-            `<div class="section-head"><h2>${tr("执行日志", "Execution logs")}</h2></div>` +
-            sourceRows(["log"]) +
-            `<div class="section-head"><h2>${tr("待审版本绑定", "Reviewed version bindings")}</h2></div>` +
-            sourceRows(["reviewed_version"]);
-        if (view === "paper")
-          $("content").innerHTML +=
-            `<div class="section-head"><h2>${tr("实际论文源", "Actual paper sources")}</h2></div>` +
-            sourceRows(["paper_source"]);
         inspect();
       }
       function sourceRows(kinds) {
@@ -1260,10 +1301,8 @@
       document.addEventListener("input", (e) => {
         if (e.target.id === "search") {
           query = e.target.value;
-          const start = e.target.selectionStart;
-          render();
-          $("search").focus();
-          $("search").setSelectionRange(start, start);
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(renderArtifactList, 100);
         }
       });
       async function refresh() {
@@ -1271,9 +1310,16 @@
         busy = true;
         try {
           const response = await fetch("/api/snapshot");
-          const value = await response.json();
+          const text = await response.text();
+          if (response.ok && text === lastSnapshotText && !transportError) {
+            lastFetch = Date.now();
+            chrome();
+            return;
+          }
+          const value = JSON.parse(text);
           if (!response.ok || value.error)
             throw Error(value.error || response.status);
+          lastSnapshotText = text;
           data = value;
           lastFetch = Date.now();
           transportError = "";
@@ -1314,8 +1360,11 @@
       );
       render();
       refresh();
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && !paused && !selection) refresh();
+      });
       setInterval(() => {
-        if (!paused && !selection) refresh();
+        if (!document.hidden && !paused && !selection) refresh();
       }, 10000);
     </script>
   </body>
