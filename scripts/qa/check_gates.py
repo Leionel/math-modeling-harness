@@ -17,7 +17,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import child_env, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
-from v2_gate_runtime import _v2_gate  # noqa: E402
+from v2_gate_runtime import EvaluationContext, _v2_gate  # noqa: E402
 from gate_order import GATE_ORDER  # noqa: E402, F401 - re-exported single source
 try:  # Support both direct CLI execution and package-level test imports.
     from validate_contracts import REQUIRED_VALIDATION_CATEGORIES, _validate_document  # type: ignore  # noqa: E402
@@ -243,13 +243,14 @@ def v2_gate_result(
 
     try:
         state = load_runtime_state(manifest_path, project_root=root, allow_legacy=False)
+        context = EvaluationContext()
         requested = gate
         gates_to_run = [requested] if requested else list(GATE_ORDER)
         reports: list[dict[str, Any]] = []
         overall_errors: list[str] = []
         overall_warnings: list[str] = []
         for gate_name in gates_to_run:
-            gate_ok, gate_errors, gate_warnings, evidence = _v2_gate(state, gate_name)
+            gate_ok, gate_errors, gate_warnings, evidence = _v2_gate(state, gate_name, context=context)
             reports.append({
                 "ok": gate_ok and (not strict or not gate_warnings),
                 "gate": gate_name,

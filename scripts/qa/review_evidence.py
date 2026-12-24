@@ -14,8 +14,8 @@ manifest never stores review status.
 
 from __future__ import annotations
 
+import copy
 import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -251,19 +251,14 @@ def _current_run_scan_errors(root: Path, run_id: str | None) -> list[str]:
 
 def _schema_errors(report: Mapping[str, Any]) -> list[str]:
     try:
-        from validate_contracts import _validate_document  # type: ignore
+        from validate_contracts import validate_value  # type: ignore
     except ModuleNotFoundError:  # pragma: no cover - package import edge
-        from qa.validate_contracts import _validate_document  # type: ignore
-    import tempfile
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
-        json.dump(report, handle, ensure_ascii=False)
-        temp_path = Path(handle.name)
+        from qa.validate_contracts import validate_value  # type: ignore
     try:
-        _, errors, _ = _validate_document(temp_path, REVIEW_SCHEMA_PATH)
-        return list(errors)
-    finally:
-        temp_path.unlink(missing_ok=True)
+        value = report if isinstance(report, dict) else dict(report)
+        return list(validate_value(value, REVIEW_SCHEMA_PATH))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return [f"review_report: {exc}"]
 
 
 def _inferred_evidence_scope(report: Mapping[str, Any]) -> str:
@@ -953,7 +948,13 @@ def summarize_review(
     }
 
 
-def evaluate_w2_review(root: Path, preset: str, *, run_id: str | None = None) -> tuple[dict[str, Any], list[str]]:
+def evaluate_w2_review(
+    root: Path,
+    preset: str,
+    *,
+    run_id: str | None = None,
+    summary: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
     """Adjudicate the W2 review requirement from real reports only.
 
     Returns the summary plus gate errors.  Missing, stale, contract-invalid,
@@ -962,7 +963,12 @@ def evaluate_w2_review(root: Path, preset: str, *, run_id: str | None = None) ->
     """
 
     root = root.resolve()
-    summary = summarize_review(root, preset, run_id=run_id, require_registration=True)
+    summary_view = (
+        copy.deepcopy(dict(summary))
+        if summary is not None
+        else summarize_review(root, preset, run_id=run_id, require_registration=True)
+    )
+    summary = summary_view
     errors: list[str] = _current_run_scan_errors(root, run_id)
     for perspective in summary["required_perspectives"]:
         view = summary["perspectives"][perspective]

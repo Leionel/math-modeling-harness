@@ -23,7 +23,7 @@ from _common import human_confirmed_checkpoints, load_structured, rel_path, reso
 from operator_mode import declared_mode  # noqa: E402
 from project_layout import resolve_manifest_path  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
-from v2_gate_runtime import _v2_gate, _v2_io_digest_errors, _v2_receipt_projection  # noqa: E402
+from v2_gate_runtime import EvaluationContext, _v2_gate, _v2_io_digest_errors, _v2_receipt_projection  # noqa: E402
 from gate_order import GATE_ORDER  # noqa: E402
 from redaction import redact_text  # noqa: E402
 from ruleset import ruleset_fingerprint  # noqa: E402
@@ -133,7 +133,7 @@ def _receipt_view(state: Any) -> dict[str, Any]:
     return result
 
 
-def _dag_view(state: Any) -> dict[str, Any]:
+def _dag_view(state: Any, *, context: EvaluationContext | None = None) -> dict[str, Any]:
     """Return current/stale information without writing a projection."""
 
     dag_path = state.root_path("artifact_dag")
@@ -155,9 +155,12 @@ def _dag_view(state: Any) -> dict[str, Any]:
         result["errors"].append("artifact DAG must be an object")
         return result
     try:
-        from artifact_dag_projector import project_artifact_dag
+        if context is not None:
+            projection, errors, events = context.project_dag(dag_path, state.root, dag=dag)
+        else:
+            from artifact_dag_projector import project_artifact_dag
 
-        projection, errors, events = project_artifact_dag(dag, project_root=state.root)
+            projection, errors, events = project_artifact_dag(dag, project_root=state.root)
     except (ImportError, OSError, ValueError, TypeError) as exc:
         result["errors"].append(f"cannot project artifact DAG: {exc}")
         return result
@@ -188,14 +191,21 @@ def _dag_view(state: Any) -> dict[str, Any]:
     return result
 
 
-def _review_view(state: Any) -> dict[str, Any]:
+def _review_view(state: Any, *, context: EvaluationContext | None = None) -> dict[str, Any]:
     """Project review state through the same evidence boundary as the W2 gate."""
 
     try:
-        from qa.review_evidence import summarize_review  # type: ignore
-    except ImportError:  # pragma: no cover - direct-script import edge
-        from review_evidence import summarize_review  # type: ignore
-    try:
+        if context is not None:
+            return context.summarize_review(
+                state.root,
+                state.preset,
+                run_id=state.run_id,
+                require_registration=True,
+            )
+        try:
+            from qa.review_evidence import summarize_review  # type: ignore
+        except ImportError:  # pragma: no cover - direct-script import edge
+            from review_evidence import summarize_review  # type: ignore
         return summarize_review(state.root, state.preset, run_id=state.run_id, require_registration=True)
     except (OSError, ValueError, TypeError) as exc:
         return {"error": f"cannot summarize review evidence: {exc}", "perspectives": {}}
@@ -383,15 +393,16 @@ def _readiness_diagnostics(
 
 def _v2_status(state: Any, *, ruleset: Mapping[str, Any] | None = None) -> dict[str, Any]:
     ruleset = ruleset or ruleset_fingerprint(SCRIPT_DIR.parent)
+    context = EvaluationContext()
     pending = _pending_checkpoints(state.manifest)
     receipts = _receipt_view(state)
-    dag = _dag_view(state)
-    review = _review_view(state)
+    dag = _dag_view(state, context=context)
+    review = _review_view(state, context=context)
     gate_reports: dict[str, dict[str, Any]] = {}
     first_blocked: str | None = None
     for gate in GATE_ORDER:
         try:
-            ok, errors, warnings, evidence = _v2_gate(state, gate)
+            ok, errors, warnings, evidence = _v2_gate(state, gate, context=context)
         except (OSError, ValueError, TypeError, RuntimeStateError) as exc:
             ok, errors, warnings, evidence = False, [str(exc)], [], {}
         gate_reports[gate] = {
@@ -500,11 +511,17 @@ def _v1_status(
     }
 
 
-def status_report(manifest: dict[str, Any], root: Path, manifest_path: Path | None = None) -> dict[str, Any]:
+def status_report(
+    manifest: dict[str, Any],
+    root: Path,
+    manifest_path: Path | None = None,
+    *,
+    ruleset: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return a read-only status report for a loaded manifest."""
 
     path = manifest_path or resolve_manifest_path(root)
-    ruleset = ruleset_fingerprint(SCRIPT_DIR.parent)
+    ruleset = ruleset if ruleset is not None else ruleset_fingerprint(SCRIPT_DIR.parent)
     if manifest.get("schema_version") == "2.0":
         try:
             return _v2_status(load_runtime_state(path, project_root=root, allow_legacy=False), ruleset=ruleset)
@@ -549,7 +566,7 @@ def status_result(root: Path, manifest_raw: str | None = None) -> tuple[dict[str
             "ruleset_id": ruleset["ruleset_id"],
             "ruleset_scope": ruleset["ruleset_scope"],
         }, 2
-    report = status_report(manifest, root, manifest_path)
+    report = status_report(manifest, root, manifest_path, ruleset=ruleset)
     return report, 0 if report.get("ok") is True else 1
 
 

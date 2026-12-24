@@ -9,7 +9,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
@@ -74,7 +74,7 @@ def apply_profile(args: argparse.Namespace) -> argparse.Namespace:
     return args
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract")
     parser.add_argument("--run-manifest")
@@ -182,15 +182,30 @@ def main() -> int:
         action="store_true",
         help="Require every frozen display value to appear in the extracted PDF text (forwarded to check_math_pdf_consistency).",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def execute_deterministic_qa(
+    args: argparse.Namespace,
+    *,
+    run_check_fn: Callable[[str, list[str]], dict[str, Any]] | None = None,
+    write_output: bool = True,
+) -> tuple[int, dict[str, Any], str, str]:
+    """Run deterministic QA checks with an optional pluggable check runner.
+
+    Returns ``(exit_code, report, stdout, stderr)``. When ``write_output`` is
+    False, ``--output`` is not required and no report file is written to disk.
+    """
+
+    check_runner = run_check_fn or run_check
     root = Path(args.project_root).resolve()
     if args.manifest:
         manifest_path = resolve_path(args.manifest, root).resolve()
         try:
             state = load_runtime_state(manifest_path, project_root=root, allow_legacy=False)
         except (OSError, ValueError, TypeError, RuntimeStateError) as exc:
-            print(json.dumps({"ok": False, "errors": [f"v2 manifest resolution failed: {exc}"]}, ensure_ascii=False))
-            return 2
+            report = {"ok": False, "errors": [f"v2 manifest resolution failed: {exc}"]}
+            return 2, report, json.dumps(report, ensure_ascii=False) + "\n", ""
 
         def resolve_role(role: str) -> str | None:
             _, path = _v2_role_path(state, role)
@@ -214,48 +229,46 @@ def main() -> int:
                 setattr(args, attribute, resolve_role(role))
         if args.profile is None:
             args.profile = "strict" if state.capabilities.require_strict_math else ("enhanced" if state.capabilities.require_full_evidence_chain else "baseline")
-        if args.output is None:
+        if write_output and args.output is None:
             args.output = "reports/deterministic_qa.json"
     else:
         if args.profile is None:
             args.profile = "baseline"
-    required_args = ("model_contract", "run_manifest", "frozen_results", "evidence_registry", "paper_plan", "abstract", "paper", "conclusion", "output")
+    required_args: tuple[str, ...] = (
+        "model_contract", "run_manifest", "frozen_results", "evidence_registry",
+        "paper_plan", "abstract", "paper", "conclusion",
+    )
+    if write_output:
+        required_args = (*required_args, "output")
     missing = [name for name in required_args if not getattr(args, name)]
     if missing:
-        print(json.dumps({"ok": False, "errors": [f"missing required QA arguments: {missing}; pass --manifest for v2 path resolution"]}, ensure_ascii=False))
-        return 2
+        report = {"ok": False, "errors": [f"missing required QA arguments: {missing}; pass --manifest for v2 path resolution"]}
+        return 2, report, json.dumps(report, ensure_ascii=False) + "\n", ""
     args = apply_profile(args)
 
+    def _arg_error(message: str) -> tuple[int, dict[str, Any], str, str]:
+        return 2, {"ok": False, "errors": [message]}, "", f"ERROR: {message}\n"
+
     if bool(args.tex) != bool(args.bib):
-        print("ERROR: --tex and --bib must be supplied together", file=sys.stderr)
-        return 2
+        return _arg_error("--tex and --bib must be supplied together")
     if args.require_verified_bibliography and not (args.tex and args.bib):
-        print("ERROR: --require-verified-bibliography requires --tex and --bib", file=sys.stderr)
-        return 2
+        return _arg_error("--require-verified-bibliography requires --tex and --bib")
     if args.require_sensitivity_execution and not args.sensitivity_experiment:
-        print("ERROR: --require-sensitivity-execution requires --sensitivity-experiment", file=sys.stderr)
-        return 2
+        return _arg_error("--require-sensitivity-execution requires --sensitivity-experiment")
     if args.require_pdf_math_consistency and not args.pdf:
-        print("ERROR: --require-pdf-math-consistency requires --pdf", file=sys.stderr)
-        return 2
+        return _arg_error("--require-pdf-math-consistency requires --pdf")
     if args.pdf_source and not args.pdf:
-        print("ERROR: --pdf-source requires --pdf", file=sys.stderr)
-        return 2
+        return _arg_error("--pdf-source requires --pdf")
     if args.require_first_draft_coverage and not args.writer_package:
-        print("ERROR: --require-first-draft-coverage requires --writer-package", file=sys.stderr)
-        return 2
+        return _arg_error("--require-first-draft-coverage requires --writer-package")
     if args.require_math_writing_coverage and not args.writer_package:
-        print("ERROR: --require-math-writing-coverage requires --writer-package", file=sys.stderr)
-        return 2
+        return _arg_error("--require-math-writing-coverage requires --writer-package")
     if args.require_replay_bindings and not args.require_math_writing_coverage:
-        print("ERROR: --require-replay-bindings requires --require-math-writing-coverage", file=sys.stderr)
-        return 2
+        return _arg_error("--require-replay-bindings requires --require-math-writing-coverage")
     if args.require_observation_structure and not args.data_contract:
-        print("ERROR: --require-observation-structure requires --data-contract", file=sys.stderr)
-        return 2
+        return _arg_error("--require-observation-structure requires --data-contract")
     if args.require_oos_design and not args.oos_artifact:
-        print("ERROR: --require-oos-design requires --oos-artifact", file=sys.stderr)
-        return 2
+        return _arg_error("--require-oos-design requires --oos-artifact")
 
     contract_args = [
         "--project-root", str(root),
@@ -332,12 +345,12 @@ def main() -> int:
         "--strict",
     ]
     checks = [
-        run_check("contracts", [sys.executable, str(SCRIPT_DIR / "validate_contracts.py"), *contract_args]),
-        run_check("scope_consistency", [sys.executable, str(SCRIPT_DIR / "check_scope_consistency.py"), *scope_args]),
-        run_check("formula_replay", [sys.executable, str(SCRIPT_DIR / "check_formula_replay.py"), *formula_replay_args]),
-        run_check("math_semantics", [sys.executable, str(SCRIPT_DIR / "check_math_semantics.py"), *math_semantics_args]),
-        run_check("units", [sys.executable, str(SCRIPT_DIR / "check_units.py"), *units_args]),
-        run_check(
+        check_runner("contracts", [sys.executable, str(SCRIPT_DIR / "validate_contracts.py"), *contract_args]),
+        check_runner("scope_consistency", [sys.executable, str(SCRIPT_DIR / "check_scope_consistency.py"), *scope_args]),
+        check_runner("formula_replay", [sys.executable, str(SCRIPT_DIR / "check_formula_replay.py"), *formula_replay_args]),
+        check_runner("math_semantics", [sys.executable, str(SCRIPT_DIR / "check_math_semantics.py"), *math_semantics_args]),
+        check_runner("units", [sys.executable, str(SCRIPT_DIR / "check_units.py"), *units_args]),
+        check_runner(
             "contest_safety",
             [
                 sys.executable,
@@ -347,7 +360,7 @@ def main() -> int:
                 "--strict",
             ],
         ),
-        run_check("consistency", [sys.executable, str(SCRIPT_DIR / "check_consistency.py"), *consistency_args]),
+        check_runner("consistency", [sys.executable, str(SCRIPT_DIR / "check_consistency.py"), *consistency_args]),
     ]
     if args.pdf:
         pdf_math_args = [
@@ -368,9 +381,9 @@ def main() -> int:
             pdf_math_args.append("--require-formula-replay")
         if args.require_pdf_numeric_presence:
             pdf_math_args.append("--require-numeric-presence")
-        checks.append(run_check("pdf_math_consistency", pdf_math_args))
+        checks.append(check_runner("pdf_math_consistency", pdf_math_args))
     if args.presentation_contract:
-        checks.append(run_check(
+        checks.append(check_runner(
             "presentation_safety",
             [
                 sys.executable, str(SCRIPT_DIR / "check_presentation_safety.py"),
@@ -388,12 +401,12 @@ def main() -> int:
         ]
         if args.require_derivation_integrity or args.require_math_writing_coverage:
             derivation_args.append("--require-metadata")
-        checks.append(run_check(
+        checks.append(check_runner(
             "derivation_integrity",
             [sys.executable, str(SCRIPT_DIR / "check_derivation_integrity.py"), *derivation_args],
         ))
     if args.problem_snapshot:
-        checks.append(run_check(
+        checks.append(check_runner(
             "problem_coverage",
             [
                 sys.executable, str(SCRIPT_DIR / "check_problem_coverage.py"),
@@ -417,7 +430,7 @@ def main() -> int:
             data_contract_args.append("--require-decision-context")
         if args.require_statistical_design:
             data_contract_args.append("--require-statistical-design")
-        checks.append(run_check(
+        checks.append(check_runner(
             f"data_contract_{index}",
             [
                 sys.executable, str(SCRIPT_DIR / "check_data_contract.py"),
@@ -425,7 +438,7 @@ def main() -> int:
             ],
         ))
     for index, diagram_spec in enumerate(args.diagram_spec, start=1):
-        checks.append(run_check(
+        checks.append(check_runner(
             f"diagram_spec_{index}",
             [
                 sys.executable, str(SCRIPT_DIR.parent / "figures" / "check_diagram_spec.py"),
@@ -444,7 +457,7 @@ def main() -> int:
         ]
         if args.require_objective_binding:
             implementation_args.append("--require-objective-binding")
-        checks.append(run_check(
+        checks.append(check_runner(
             "implementation_map",
             [
                 sys.executable, str(SCRIPT_DIR / "check_implementation_map.py"),
@@ -452,7 +465,7 @@ def main() -> int:
             ],
         ))
     if args.artifact_dag:
-        checks.append(run_check(
+        checks.append(check_runner(
             "artifact_dag",
             [
                 sys.executable, str(SCRIPT_DIR / "check_artifact_dag.py"),
@@ -476,12 +489,12 @@ def main() -> int:
             ])
         if args.require_sensitivity_execution:
             sensitivity_args.append("--require-execution-receipts")
-        checks.append(run_check(
+        checks.append(check_runner(
             "sensitivity_experiment",
             sensitivity_args,
         ))
     for index, certificate in enumerate(args.extremum_certificate, start=1):
-        checks.append(run_check(
+        checks.append(check_runner(
             f"extremum_certificate_{index}",
             [
                 sys.executable, str(SCRIPT_DIR / "check_extremum_certificate.py"),
@@ -492,7 +505,7 @@ def main() -> int:
             ],
         ))
     if args.oos_artifact:
-        checks.append(run_check(
+        checks.append(check_runner(
             "oos_artifact",
             [
                 sys.executable, str(SCRIPT_DIR / "check_oos_artifact.py"),
@@ -504,7 +517,7 @@ def main() -> int:
             ],
         ))
     if args.failure_evidence:
-        checks.append(run_check(
+        checks.append(check_runner(
             "failure_evidence",
             [
                 sys.executable, str(SCRIPT_DIR / "check_failure_evidence.py"),
@@ -524,7 +537,7 @@ def main() -> int:
         ]
         if args.require_first_draft_coverage:
             writer_check_args.append("--require-first-draft-coverage")
-        checks.append(run_check(
+        checks.append(check_runner(
             "writer_package",
             [
                 sys.executable, str(SCRIPT_DIR / "check_writer_package.py"),
@@ -532,7 +545,7 @@ def main() -> int:
             ],
         ))
         if args.require_first_draft_coverage and args.paper_plan:
-            checks.append(run_check(
+            checks.append(check_runner(
                 "reverse_outline",
                 [
                     sys.executable, str(SCRIPT_DIR / "check_reverse_outline.py"),
@@ -557,12 +570,12 @@ def main() -> int:
             math_writing_args.extend(["--derived-results", args.derived_results])
         if args.require_replay_bindings:
             math_writing_args.append("--require-replay-bindings")
-        checks.append(run_check(
+        checks.append(check_runner(
             "math_writing",
             [sys.executable, str(SCRIPT_DIR / "check_math_writing.py"), *math_writing_args],
         ))
     if args.claim_inventory_output:
-        checks.append(run_check(
+        checks.append(check_runner(
             "claim_inventory",
             [
                 sys.executable, str(SCRIPT_DIR.parent / "claims" / "inventory_claims.py"),
@@ -588,7 +601,7 @@ def main() -> int:
         if args.judge_scan:
             style_args.append("--judge-scan")
             style_args.extend(["--model-contract", args.model_contract, "--frozen-results", args.frozen_results])
-        checks.append(run_check(
+        checks.append(check_runner(
             "paper_style",
             style_args,
         ))
@@ -603,7 +616,7 @@ def main() -> int:
             citation_args.append("--check-figures")
         if args.figures_dir:
             citation_args.extend(["--figures-dir", args.figures_dir])
-        checks.append(run_check("citations", [sys.executable, str(SCRIPT_DIR / "check_citations.py"), *citation_args]))
+        checks.append(check_runner("citations", [sys.executable, str(SCRIPT_DIR / "check_citations.py"), *citation_args]))
     else:
         checks.append({"label": "citations", "ok": True, "status": "not_applicable"})
 
@@ -653,7 +666,6 @@ def main() -> int:
             if not path.is_file():
                 raise ValueError(f"QA input does not exist: {raw_path}")
             inputs.append({"role": role, "path": rel_path(path, root), "sha256": sha256_file(path)})
-        output_path = resolve_path(args.output, root).resolve()
         report = {
             "schema_version": "1.0",
             "ok": all(check.get("ok") is True for check in checks),
@@ -661,12 +673,36 @@ def main() -> int:
             "inputs": inputs,
             "checks": checks,
         }
-        write_json(output_path, report, overwrite=args.force)
+        if write_output:
+            output_path = resolve_path(args.output, root).resolve()
+            write_json(output_path, report, overwrite=args.force)
+            stdout = json.dumps({"ok": report["ok"], "output": rel_path(output_path, root)}, ensure_ascii=False) + "\n"
+        else:
+            stdout = json.dumps({"ok": report["ok"]}, ensure_ascii=False) + "\n"
     except (OSError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps({"ok": report["ok"], "output": rel_path(output_path, root)}, ensure_ascii=False))
-    return 0 if report["ok"] else 1
+        return 1, {"ok": False, "errors": [str(exc)]}, "", f"ERROR: {exc}\n"
+    return (0 if report["ok"] else 1), report, stdout, ""
+
+
+def run_deterministic_qa_in_process(
+    argv: list[str],
+    *,
+    run_check_fn: Callable[[str, list[str]], dict[str, Any]] | None = None,
+) -> tuple[int, dict[str, Any], str, str]:
+    """Parse CLI-equivalent QA flags and execute deterministic QA in-process."""
+
+    args = build_parser().parse_args(argv)
+    return execute_deterministic_qa(args, run_check_fn=run_check_fn, write_output=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    exit_code, _report, stdout, stderr = execute_deterministic_qa(args, write_output=True)
+    if stdout:
+        sys.stdout.write(stdout)
+    if stderr:
+        sys.stderr.write(stderr)
+    return exit_code
 
 
 if __name__ == "__main__":
