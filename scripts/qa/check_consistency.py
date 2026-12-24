@@ -40,6 +40,11 @@ COUNT_SCOPE_TOKENS = {
     "included_records": ("included record", "included records", "included sample", "纳入记录", "纳入样本"),
     "excluded_records": ("excluded record", "excluded records", "excluded sample", "排除记录", "排除样本"),
 }
+FOLDED_COUNT_SCOPE_TOKENS = {
+    population: tuple(token.casefold() for token in tokens)
+    for population, tokens in COUNT_SCOPE_TOKENS.items()
+}
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s*")
 
 PRIMARY_INFERENCE_TOKENS = (
     "primary inference", "main inference", "primary analysis", "main analysis", "main model",
@@ -102,7 +107,7 @@ def read_text(path: Path, label: str, errors: list[str], project_root: Path | No
 
 
 def _sentence_rows(text: str) -> list[str]:
-    return [row.casefold() for row in re.split(r"(?<=[.!?。！？])\s*", text) if row.strip()]
+    return [row.casefold() for row in SENTENCE_SPLIT_RE.split(text) if row.strip()]
 
 
 def evaluate_metric_semantics(
@@ -119,6 +124,7 @@ def evaluate_metric_semantics(
 
     errors: list[str] = []
     details: dict[str, Any] = {"checked": [], "mismatches": []}
+    sentences_by_label: dict[str, list[str]] | None = None
     for result in results:
         semantics = result.get("metric_semantics") if isinstance(result, dict) else None
         if not isinstance(semantics, dict) or semantics.get("metric_type") != "record_count":
@@ -126,21 +132,24 @@ def evaluate_metric_semantics(
         result_id = str(result.get("result_id", ""))
         display = str(result.get("display_value", "")).strip()
         population = semantics.get("population")
-        expected_tokens = COUNT_SCOPE_TOKENS.get(str(population), ())
+        expected_tokens = FOLDED_COUNT_SCOPE_TOKENS.get(str(population), ())
         if not result_id or not display or not expected_tokens:
             continue
         details["checked"].append({"result_id": result_id, "population": population})
+        if sentences_by_label is None:
+            sentences_by_label = {label: _sentence_rows(text) for label, text in text_sources.items()}
+        display_folded = display.casefold()
         conflicting_populations = {
             other_population: tokens
-            for other_population, tokens in COUNT_SCOPE_TOKENS.items()
+            for other_population, tokens in FOLDED_COUNT_SCOPE_TOKENS.items()
             if other_population != population
         }
-        for label, text in text_sources.items():
-            for sentence in _sentence_rows(text):
-                if display.casefold() not in sentence:
+        for label, sentences in sentences_by_label.items():
+            for sentence in sentences:
+                if display_folded not in sentence:
                     continue
                 for other_population, tokens in conflicting_populations.items():
-                    if any(token.casefold() in sentence for token in tokens):
+                    if any(token in sentence for token in tokens):
                         message = (
                             f"METRIC_SEMANTIC_MISMATCH: {label} assigns result {result_id} "
                             f"population={other_population} although frozen metric_semantics.population={population}"
@@ -490,14 +499,7 @@ def main() -> int:
     if args.abstract is None and abstract_results:
         warnings.append("abstract was not supplied; Abstract Gate numeric coverage was not checked")
 
-    terminology = plan.get("terminology", [])
     for label, text in text_sources.items():
-        for term in terminology:
-            if not isinstance(term, dict):
-                continue
-            for variant in term.get("forbidden_variants", []):
-                if isinstance(variant, str) and variant and variant.casefold() in text.casefold():
-                    errors.append(f"{label} contains forbidden terminology variant {variant!r}; use {term.get('canonical')!r}")
         for result_id, result in result_by_id.items():
             display = str(result.get("display_value", ""))
             if result_id in text and display and display not in text:

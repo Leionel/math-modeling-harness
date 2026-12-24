@@ -291,15 +291,26 @@ def evaluate_terminology_consistency(
                     errors.append(f"symbol {symbol!r} is assigned to semantic_ids {prior_id!r} and {semantic_id!r}")
                 by_symbol[symbol] = semantic_id
 
-    for label, text in (texts or {}).items():
-        for term in [*model_terms, *plan_terms]:
-            canonical = term.get("canonical") or term.get("canonical_zh") or term.get("canonical_en")
-            for variant in term.get("forbidden_variants", []):
-                if isinstance(variant, str) and variant and variant.casefold() in text.casefold():
-                    errors.append(
-                        f"{label} contains forbidden terminology variant {variant!r}; "
-                        f"use {canonical!r}"
-                    )
+    if texts:
+        forbidden_checks = [
+            (
+                variant,
+                variant.casefold(),
+                term.get("canonical") or term.get("canonical_zh") or term.get("canonical_en"),
+            )
+            for term in (*model_terms, *plan_terms)
+            for variant in term.get("forbidden_variants", [])
+            if isinstance(variant, str) and variant
+        ]
+        if forbidden_checks:
+            folded_texts = {label: text.casefold() for label, text in texts.items()}
+            for label, folded_text in folded_texts.items():
+                for variant, folded_variant, canonical in forbidden_checks:
+                    if folded_variant in folded_text:
+                        errors.append(
+                            f"{label} contains forbidden terminology variant {variant!r}; "
+                            f"use {canonical!r}"
+                        )
     return errors, {"semantic_terms": len(by_semantic), "symbols": len(by_symbol)}
 
 
