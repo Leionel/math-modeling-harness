@@ -24,12 +24,16 @@ Safety contract (P0):
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping, TypeVar
 
 if __package__:
     from .redaction import redact_text
@@ -58,6 +62,11 @@ else:
 
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from project_layout import resolve_control_path  # noqa: E402
+from runtime import read_api  # noqa: E402
+
+_T = TypeVar("_T")
+_STDIO_CAPTURE_LOCK = threading.Lock()
+READ_API_TOOLS = frozenset({"research_status", "validate_current_stage", "submission_check"})
 
 PARSE_ERROR = -32700
 METHOD_NOT_FOUND = -32601
@@ -262,6 +271,7 @@ MODULE_CTX: dict[str, Any] = {
     "SCHEMA_DIR": HARNESS_REPO / "schemas",
     "ToolCallError": ToolCallError,
     "project_artifact_dag": project_artifact_dag,
+    "read_api": read_api,
     "resolve_control_path": resolve_control_path,
     "run_harness": None,  # bound below once the function is defined
 }
@@ -313,6 +323,115 @@ def run_harness(argv: list[str], project_root: Path, timeout: float = CALL_TIMEO
 
 
 MODULE_CTX["run_harness"] = run_harness
+
+
+def _redact_strings(value: Any) -> Any:
+    """Apply redact_text to string leaves while preserving JSON structure."""
+
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [_redact_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_strings(item) for key, item in value.items()}
+    return value
+
+
+def _run_with_timeout(fn: Callable[[], _T], timeout: float = CALL_TIMEOUT_SECONDS) -> _T:
+    """Enforce CALL_TIMEOUT_SECONDS on an in-process handler across POSIX and Windows."""
+
+    if timeout <= 0:
+        raise TimeoutError(f"timed out after {timeout}s")
+    if (
+        threading.current_thread() is threading.main_thread()
+        and hasattr(signal, "SIGALRM")
+        and hasattr(signal, "setitimer")
+    ):
+        def _alarm(_signum: int, _frame: Any) -> None:
+            raise TimeoutError(f"timed out after {timeout}s")
+
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        previous_timer = signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, _alarm)
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+        try:
+            return fn()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+            if previous_timer != (0.0, 0.0):
+                signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+
+    box: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=_target, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError(f"timed out after {timeout}s")
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
+def _run_read_api_tool(
+    name: str,
+    arguments: Mapping[str, Any],
+    project_root: Path,
+    timeout: float = CALL_TIMEOUT_SECONDS,
+) -> tuple[int, str, str]:
+    """Execute status/gate facade tools directly through runtime.read_api."""
+
+    def _invoke() -> tuple[int, str, str]:
+        try:
+            if name == "research_status":
+                view = read_api.get_state(project_root)
+                stdout = json.dumps(view.payload, ensure_ascii=False) + "\n"
+                return view.exit_code, redact_text(stdout), ""
+            gate = "S1" if name == "submission_check" else str(arguments["gate"])
+            strict = arguments.get("strict") is True
+            view = read_api.check_gate(project_root, gate, strict=strict)
+            stdout = json.dumps(view.payload, ensure_ascii=False, indent=2) + "\n"
+            return view.exit_code, redact_text(stdout), ""
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            payload = {"ok": False, "status": "error", "errors": [str(exc)]}
+            return 2, redact_text(json.dumps(payload, ensure_ascii=False) + "\n"), ""
+
+    return _run_with_timeout(_invoke, timeout)
+
+
+def _run_harness_in_process(
+    cli_argv: list[str],
+    timeout: float = CALL_TIMEOUT_SECONDS,
+) -> tuple[int, str, str]:
+    """Invoke scripts/harness.py in-process while capturing and redacting streams."""
+
+    import harness as harness_cli  # noqa: PLC0415
+
+    def _invoke() -> tuple[int, str, str]:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with _STDIO_CAPTURE_LOCK, contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            try:
+                code = int(harness_cli.main(cli_argv))
+            except SystemExit as exc:
+                raw_code = exc.code
+                if raw_code is None:
+                    code = 0
+                elif isinstance(raw_code, int):
+                    code = raw_code
+                else:
+                    err_buf.write(str(raw_code))
+                    code = 1
+        return code, redact_text(out_buf.getvalue()), redact_text(err_buf.getvalue())
+
+    return _run_with_timeout(_invoke, timeout)
 
 
 def policy_allowed_tools(role: str) -> set[str]:
@@ -373,13 +492,26 @@ def call_tool(
     project_root = ensure_allowed(arguments.get("project_root"), env)
     if name in mcp_tools.COMPUTED_TOOLS:
         ctx = {**MODULE_CTX, "env": dict(os.environ if env is None else env)}
-        payload = mcp_tools.COMPUTED_TOOLS[name]["handler"](project_root, arguments, ctx)
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        return {"content": [{"type": "text", "text": redact_text(text)}], "structuredContent": payload}
+        handler = mcp_tools.COMPUTED_TOOLS[name]["handler"]
+        try:
+            if name in MUTATING_TOOL_NAMES:
+                payload = handler(project_root, arguments, ctx)
+            else:
+                payload = _run_with_timeout(lambda: handler(project_root, arguments, ctx), CALL_TIMEOUT_SECONDS)
+        except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            raise ToolCallError(
+                f"harness call timed out after {CALL_TIMEOUT_SECONDS}s; run long builds via background jobs instead"
+            ) from exc
+        redacted_payload = _redact_strings(payload)
+        text = json.dumps(redacted_payload, ensure_ascii=False, indent=2)
+        return {"content": [{"type": "text", "text": redact_text(text)}], "structuredContent": redacted_payload}
     try:
         argv = build_argv(name, arguments, project_root)
-        exit_code, stdout, stderr = run_harness(argv, project_root)
-    except subprocess.TimeoutExpired as exc:
+        if name in READ_API_TOOLS:
+            exit_code, stdout, stderr = _run_read_api_tool(name, arguments, project_root)
+        else:
+            exit_code, stdout, stderr = _run_harness_in_process(argv[2:])
+    except (subprocess.TimeoutExpired, TimeoutError) as exc:
         raise ToolCallError(f"harness call timed out after {CALL_TIMEOUT_SECONDS}s; run long builds via background jobs instead") from exc
     text = stdout if stdout.strip() else stderr
     structured = {"ok": exit_code == 0, "exit_code": exit_code, "stdout": stdout, "stderr": stderr}
@@ -447,6 +579,8 @@ class StdioSession:
             return call_tool(params.get("name"), params.get("arguments"), self._env)
         except ToolCallError as exc:
             return self._error_envelope(str(exc))
+        except (SystemExit, OSError, ValueError, RuntimeError) as exc:
+            return self._error_envelope(redact_text(f"tool execution failed: {exc}"))
 
     def _error_envelope(self, reason: str) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": reason}], "isError": True}

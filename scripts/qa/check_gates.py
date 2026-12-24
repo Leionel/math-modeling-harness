@@ -287,13 +287,13 @@ def v2_gate_result(
         }, 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--gate", choices=GATE_ORDER, help="run one generated v2 gate report")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     manifest_path = resolve_path(args.manifest, root).resolve()
