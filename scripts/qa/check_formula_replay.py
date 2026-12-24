@@ -168,7 +168,7 @@ def evaluate_formula_replay(
                 )
 
     replayed_equations = 0
-    for model_id, equation in equations:
+    for _model_id, equation in equations:
         equation_id = str(equation.get("equation_id", "<unknown-equation>"))
         verification = equation.get("verification")
         cases = verification.get("numeric_replay", []) if isinstance(verification, dict) else []

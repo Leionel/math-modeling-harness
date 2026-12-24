@@ -120,7 +120,7 @@ def topological_order(
     while ready:
         node_id = ready.pop(0)
         ordered.append(node_id)
-        for dependent, deps in sorted(remaining.items()):
+        for _dependent, deps in sorted(remaining.items()):
             deps.discard(node_id)
         newly_ready = sorted(node_id for node_id, deps in remaining.items() if not deps)
         for node_id in newly_ready:
