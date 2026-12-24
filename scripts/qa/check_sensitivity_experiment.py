@@ -12,21 +12,8 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import rel_path, resolve_path, verify_file_ref  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
-
-
-def _check_ref(ref: Any, root: Path, label: str, errors: list[str]) -> None:
-    if not isinstance(ref, dict) or not isinstance(ref.get("path"), str) or not ref["path"]:
-        errors.append(f"{label} must contain a non-empty path")
-        return
-    path = resolve_path(ref["path"], root).resolve()
-    if not path.is_file():
-        errors.append(f"{label} does not exist: {ref['path']}")
-        return
-    supplied = ref.get("sha256")
-    if supplied is not None and supplied != sha256_file(path):
-        errors.append(f"{label} sha256 drift")
 
 
 def evaluate_experiment(
@@ -89,7 +76,7 @@ def evaluate_experiment(
     for index, row in enumerate(runs):
         if not isinstance(row, dict):
             continue
-        _check_ref(row.get("artifact"), root, f"runs[{index}].artifact", errors)
+        verify_file_ref(row.get("artifact"), root, f"runs[{index}].artifact", errors, require_hash=False)
         artifact = row.get("artifact")
         if isinstance(artifact, dict) and isinstance(artifact.get("path"), str):
             if artifact["path"] in artifact_paths:
@@ -118,14 +105,14 @@ def evaluate_experiment(
             if not isinstance(execution.get("started_at"), str) or not isinstance(execution.get("finished_at"), str):
                 errors.append(f"runs[{index}].execution must record started_at and finished_at")
             receipt = execution.get("receipt")
-            _check_ref(receipt, root, f"runs[{index}].execution.receipt", errors)
+            verify_file_ref(receipt, root, f"runs[{index}].execution.receipt", errors, require_hash=False)
             if isinstance(receipt, dict) and isinstance(receipt.get("path"), str):
                 if receipt["path"] in receipt_paths:
                     errors.append(f"runs[{index}].execution.receipt path is reused")
                 receipt_paths.add(receipt["path"])
             if isinstance(artifact, dict) and isinstance(artifact.get("path"), str) and isinstance(receipt, dict) and artifact.get("path") == receipt.get("path"):
                 errors.append(f"runs[{index}] execution receipt must be separate from the result artifact")
-    _check_ref(experiment.get("results_artifact"), root, "results_artifact", errors)
+    verify_file_ref(experiment.get("results_artifact"), root, "results_artifact", errors, require_hash=False)
     for metric in experiment.get("metrics", []):
         if isinstance(metric, dict) and metric.get("metric_id") == "solution_similarity" and not metric.get("similarity_definition"):
             errors.append("solution_similarity requires similarity_definition")

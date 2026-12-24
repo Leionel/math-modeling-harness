@@ -13,7 +13,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import ai_usage_hash_matches, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, sha256_file, sha256_json  # noqa: E402
+from _common import ai_usage_hash_matches, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, sha256_json, verify_file_ref  # noqa: E402
 from validate_contracts import _validate_document  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
@@ -33,36 +33,25 @@ def main() -> int:
     if not isinstance(value, dict):
         value = {}
 
-    def verify_ref(owner: str, ref: Any, *, sized: bool = False) -> None:
-        if not isinstance(ref, dict):
-            errors.append(f"{owner} must be a file reference")
-            return
-        raw_path = ref.get("path")
-        if not isinstance(raw_path, str) or not raw_path:
-            errors.append(f"{owner}.path must be non-empty")
-            return
-        file_path = resolve_path(raw_path, root).resolve()
-        if not file_path.is_file():
-            errors.append(f"{owner} does not exist: {raw_path}")
-            return
-        if ref.get("sha256") != sha256_file(file_path):
-            errors.append(f"{owner} sha256 drift: {raw_path}")
-        if sized and ref.get("bytes") != file_path.stat().st_size:
-            errors.append(f"{owner} byte size drift: {raw_path}")
-
     paper = value.get("paper")
     support = value.get("support_files", [])
     ai = value.get("ai_disclosure")
-    verify_ref("paper", paper, sized=True)
-    for index, ref in enumerate(support if isinstance(support, list) else []):
-        verify_ref(f"support_files[{index}]", ref, sized=True)
+    sized_refs: list[tuple[str, Any]] = [("paper", paper)]
+    sized_refs.extend(
+        (f"support_files[{index}]", ref)
+        for index, ref in enumerate(support if isinstance(support, list) else [])
+    )
     if ai is not None:
-        verify_ref("ai_disclosure", ai, sized=True)
-    verify_ref("s1_report", value.get("s1_report"))
+        sized_refs.append(("ai_disclosure", ai))
+    for owner, ref in sized_refs:
+        file_path = verify_file_ref(ref, root, owner, errors)
+        if file_path is not None and isinstance(ref, dict) and ref.get("bytes") != file_path.stat().st_size:
+            errors.append(f"{owner} byte size drift: {ref['path']}")
+    verify_file_ref(value.get("s1_report"), root, "s1_report", errors)
     run_manifest_ref = value.get("run_manifest")
-    verify_ref("run_manifest", run_manifest_ref)
+    verify_file_ref(run_manifest_ref, root, "run_manifest", errors)
     for index, ref in enumerate(value.get("competition", {}).get("rule_snapshots", [])):
-        verify_ref(f"competition.rule_snapshots[{index}]", ref)
+        verify_file_ref(ref, root, f"competition.rule_snapshots[{index}]", errors)
 
     if isinstance(paper, dict) and isinstance(support, list):
         expected_package = sha256_json({"paper": paper, "support_files": support, "ai_disclosure": ai})

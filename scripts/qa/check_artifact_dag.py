@@ -7,12 +7,11 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import rel_path, resolve_path, sha256_file, sha256_json  # noqa: E402
+from _common import rel_path, resolve_path, sha256_json, verify_file_ref  # noqa: E402
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 
@@ -93,37 +92,28 @@ def main() -> int:
     producer: dict[str, str] = {}
     dependencies: dict[str, set[str]] = {str(node_id): set() for node_id in node_ids}
 
-    def verify_ref(owner: str, ref: Any) -> None:
-        if not isinstance(ref, dict):
-            errors.append(f"{owner} must be a file_ref")
-            return
-        path = resolve_path(str(ref.get("path", "")), root).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError:
-            errors.append(f"{owner} escapes project root: {ref.get('path')}")
-            return
-        if not path.is_file():
-            errors.append(f"{owner} does not exist: {ref.get('path')}")
-        elif ref.get("sha256") != sha256_file(path):
-            errors.append(f"{owner} hash drift: {ref.get('path')}")
-
     for node in nodes:
         node_id = str(node.get("node_id"))
         for index, ref in enumerate(node.get("outputs", [])):
-            verify_ref(f"node {node_id} outputs[{index}]", ref)
+            verify_file_ref(
+                ref, root, f"node {node_id} outputs[{index}]", errors, within_root=True, drift_label="hash drift"
+            )
             if isinstance(ref, dict):
                 path = str(ref.get("path"))
                 if path in producer:
                     errors.append(f"artifact {path} has multiple producers: {producer[path]}, {node_id}")
                 producer[path] = node_id
-        verify_ref(f"node {node_id} receipt", node.get("receipt"))
+        verify_file_ref(
+            node.get("receipt"), root, f"node {node_id} receipt", errors, within_root=True, drift_label="hash drift"
+        )
 
     for node in nodes:
         node_id = str(node.get("node_id"))
         digest_rows = []
         for index, ref in enumerate(node.get("inputs", [])):
-            verify_ref(f"node {node_id} inputs[{index}]", ref)
+            verify_file_ref(
+                ref, root, f"node {node_id} inputs[{index}]", errors, within_root=True, drift_label="hash drift"
+            )
             if isinstance(ref, dict):
                 digest_rows.append({"path": ref.get("path"), "sha256": ref.get("sha256")})
                 owner = producer.get(str(ref.get("path")))

@@ -238,3 +238,65 @@ def require_within(path: Path, root: Path, *, label: str) -> Path:
     except ValueError as exc:
         raise ValueError(f"{label} must stay inside the project root: {resolved}") from exc
     return resolved
+
+
+EXTERNAL_URI_PREFIXES = ("http://", "https://", "s3://", "artifact://")
+
+
+def verify_file_ref(
+    ref: Any,
+    root: Path,
+    owner: str,
+    errors: list[str],
+    *,
+    warnings: list[str] | None = None,
+    within_root: bool = False,
+    path_key: str = "path",
+    hash_key: str = "sha256",
+    require_hash: bool = True,
+    allow_external_uri: bool = False,
+    missing_is_error: bool = True,
+    report_invalid_ref: bool = True,
+    drift_label: str = "sha256 drift",
+) -> Path | None:
+    """Validate a file-reference mapping against the local filesystem and SHA-256.
+
+    Returns the resolved local ``Path`` once the file exists (including when
+    hash verification records a drift or missing-hash error, so callers can
+    continue domain-specific post-checks), or ``None`` when validation stops
+    early (invalid ref, skipped external URI, root escape, or missing file).
+    """
+
+    if not isinstance(ref, dict):
+        if report_invalid_ref:
+            errors.append(f"{owner} must be a file reference")
+        return None
+    raw_path = ref.get(path_key)
+    if not isinstance(raw_path, str) or not raw_path:
+        if report_invalid_ref:
+            errors.append(f"{owner}.{path_key} must be non-empty")
+        return None
+    if allow_external_uri and raw_path.startswith(EXTERNAL_URI_PREFIXES):
+        if warnings is not None:
+            warnings.append(f"{owner} uses an external path; local hash verification skipped")
+        return None
+    resolved = resolve_path(raw_path, root).resolve()
+    if within_root:
+        try:
+            resolved = require_within(resolved, root, label=owner)
+        except ValueError as exc:
+            errors.append(str(exc))
+            return None
+    if not resolved.is_file():
+        target = errors if missing_is_error or warnings is None else warnings
+        target.append(f"{owner} does not exist: {raw_path}")
+        return None
+    expected_hash = ref.get(hash_key)
+    if expected_hash is None:
+        if require_hash:
+            errors.append(f"{owner}.{hash_key} is required")
+        return resolved
+    if expected_hash != sha256_file(resolved):
+        errors.append(f"{owner} {drift_label}: {raw_path}")
+    return resolved
+

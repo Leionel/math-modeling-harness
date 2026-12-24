@@ -12,7 +12,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import load_structured, rel_path, resolve_path, sha256_file, verify_file_ref  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 
 
@@ -84,31 +84,6 @@ def main() -> int:
     if len(equation_ids) != len(set(equation_ids)):
         errors.append("implementation_map equation_id values must be unique")
 
-    def verify_ref(owner: str, ref: Any) -> None:
-        if not isinstance(ref, dict):
-            errors.append(f"{owner} must be an object")
-            return
-        path = resolve_path(str(ref.get("path", "")), root).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError:
-            errors.append(f"{owner} escapes project root: {ref.get('path')}")
-            return
-        if not path.is_file():
-            errors.append(f"{owner} does not exist: {ref.get('path')}")
-        elif ref.get("sha256") != sha256_file(path):
-            errors.append(f"{owner} hash drift: {ref.get('path')}")
-        elif isinstance(ref.get("symbol"), str):
-            try:
-                source_text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError as exc:
-                errors.append(f"{owner} cannot be read: {exc}")
-            else:
-                if ref["symbol"] not in source_text:
-                    errors.append(
-                        f"{owner} declares missing code symbol {ref['symbol']!r} in {ref.get('path')}"
-                    )
-
     for equation in equations:
         equation_id = equation.get("equation_id")
         if equation.get("model_id") not in models:
@@ -124,9 +99,28 @@ def main() -> int:
         if missing_symbols:
             errors.append(f"equation {equation_id} references unknown symbols: {sorted(missing_symbols)}")
         for index, ref in enumerate(equation.get("code_refs", [])):
-            verify_ref(f"equation {equation_id} code_refs[{index}]", ref)
+            owner = f"equation {equation_id} code_refs[{index}]"
+            before_errors = len(errors)
+            path = verify_file_ref(ref, root, owner, errors, within_root=True, drift_label="hash drift")
+            if (
+                path is not None
+                and len(errors) == before_errors
+                and isinstance(ref, dict)
+                and isinstance(ref.get("symbol"), str)
+            ):
+                try:
+                    source_text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError as exc:
+                    errors.append(f"{owner} cannot be read: {exc}")
+                else:
+                    if ref["symbol"] not in source_text:
+                        errors.append(
+                            f"{owner} declares missing code symbol {ref['symbol']!r} in {ref.get('path')}"
+                        )
         for index, test in enumerate(equation.get("tests", [])):
-            verify_ref(f"equation {equation_id} tests[{index}]", test)
+            verify_file_ref(
+                test, root, f"equation {equation_id} tests[{index}]", errors, within_root=True, drift_label="hash drift"
+            )
             if isinstance(test, dict) and test.get("status") != "pass":
                 errors.append(f"equation {equation_id} test {test.get('test_id')} is not PASS")
         if equation.get("kind") == "objective" and (args.require_objective_binding or equation.get("model_id") in objective_by_model):

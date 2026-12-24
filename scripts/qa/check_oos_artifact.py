@@ -13,36 +13,16 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import rel_path, resolve_path, verify_file_ref  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
-
-
-def _check_ref(ref: Any, root: Path, label: str, errors: list[str]) -> None:
-    if not isinstance(ref, dict) or not isinstance(ref.get("path"), str) or not ref["path"]:
-        errors.append(f"{label} must contain a non-empty path")
-        return
-    path = resolve_path(ref["path"], root).resolve()
-    if not path.is_file():
-        errors.append(f"{label} does not exist: {ref['path']}")
-        return
-    supplied = ref.get("sha256")
-    if supplied is not None and supplied != sha256_file(path):
-        errors.append(f"{label} sha256 drift")
 
 
 def _load_membership_rows(ref: dict[str, Any], root: Path, label: str, errors: list[str]) -> list[dict[str, Any]]:
     """Load a small, reviewable membership artifact without trusting summary fields."""
 
-    if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
-        errors.append(f"{label} must contain a path")
+    path = verify_file_ref(ref, root, label, errors, require_hash=False)
+    if path is None:
         return []
-    path = resolve_path(ref["path"], root).resolve()
-    if not path.is_file():
-        errors.append(f"{label} does not exist: {ref['path']}")
-        return []
-    supplied = ref.get("sha256")
-    if supplied is not None and supplied != sha256_file(path):
-        errors.append(f"{label} sha256 drift")
     try:
         if path.suffix.casefold() == ".csv":
             with path.open("r", encoding="utf-8-sig", newline="") as handle:
@@ -152,7 +132,7 @@ def evaluate_oos(
         errors.append("leakage_check must be PASS")
     if require_design and not isinstance(artifact.get("split_mode"), str):
         errors.append("split_mode must be explicitly declared for formal OOS QA")
-    _check_ref(artifact.get("metrics_artifact"), root, "metrics_artifact", errors)
+    verify_file_ref(artifact.get("metrics_artifact"), root, "metrics_artifact", errors, require_hash=False)
     _check_membership(artifact, root, errors)
     return errors
 

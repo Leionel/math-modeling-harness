@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import load_structured, rel_path, resolve_ai_usage_state, resolve_path, sha256_file  # noqa: E402
+from _common import load_structured, rel_path, resolve_ai_usage_state, resolve_path, sha256_file, verify_file_ref  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
 
@@ -232,20 +232,6 @@ def main() -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return code
 
-    def verify_ref(owner: str, ref: Any) -> None:
-        if not isinstance(ref, dict):
-            errors.append(f"{owner} must be a file reference")
-            return
-        raw_path = ref.get("path")
-        if not isinstance(raw_path, str) or not raw_path:
-            errors.append(f"{owner}.path must be non-empty")
-            return
-        path = resolve_path(raw_path, root).resolve()
-        if not path.is_file():
-            errors.append(f"{owner} does not exist: {raw_path}")
-        elif ref.get("sha256") != sha256_file(path):
-            errors.append(f"{owner} sha256 drift: {raw_path}")
-
     profile = manifest.get("competition_profile")
     if not isinstance(profile, dict):
         errors.append("competition_profile must be an object")
@@ -262,7 +248,7 @@ def main() -> int:
             continue
         rule_ids.append(str(rule.get("rule_id", "")))
         iso8601(rule.get("retrieved_at"), f"official_rules[{index}].retrieved_at", errors)
-        verify_ref(f"official_rules[{index}].snapshot", rule.get("snapshot"))
+        verify_file_ref(rule.get("snapshot"), root, f"official_rules[{index}].snapshot", errors)
     if len(rule_ids) != len(set(rule_ids)) or any(not value for value in rule_ids):
         errors.append("official rule_id values must be distinct and non-empty")
 
@@ -334,7 +320,7 @@ def main() -> int:
             continue
         usage_ids.append(str(usage.get("usage_id", "")))
         iso8601(usage.get("used_at"), f"ai_usage[{index}].used_at", errors)
-        verify_ref(f"ai_usage[{index}].interaction_record", usage.get("interaction_record"))
+        verify_file_ref(usage.get("interaction_record"), root, f"ai_usage[{index}].interaction_record", errors)
         verification = usage.get("verification")
         if not isinstance(verification, dict) or verification.get("status") != "verified":
             message = f"ai_usage[{index}] has not completed human verification"
@@ -356,7 +342,7 @@ def main() -> int:
         checkpoint_ids.append(str(checkpoint.get("checkpoint_id", "")))
         iso8601(checkpoint.get("checked_at"), f"human_checkpoints[{index}].checked_at", errors)
         for artifact_index, ref in enumerate(checkpoint.get("artifacts", [])):
-            verify_ref(f"human_checkpoints[{index}].artifacts[{artifact_index}]", ref)
+            verify_file_ref(ref, root, f"human_checkpoints[{index}].artifacts[{artifact_index}]", errors)
     if len(checkpoint_ids) != len(set(checkpoint_ids)) or any(not value for value in checkpoint_ids):
         errors.append("checkpoint_id values must be distinct and non-empty")
 
