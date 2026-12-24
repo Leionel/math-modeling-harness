@@ -20,6 +20,7 @@
 //   evaluator, never from here;
 // - failed calls throw (isError) and produce no Deliverables chip.
 import fs from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'mm-phase3'
@@ -68,7 +69,71 @@ async function resolveHarnessCommand(subprocess) {
   return [executable]
 }
 
-const normalizeTail = (p) => String(p).replace(/[\\/]+$/, '').toLowerCase()
+const IS_WIN = process.platform === 'win32'
+const MAX_SYMLINK_DEPTH = 40
+
+const comparePath = (p) => (IS_WIN ? p.toLowerCase() : p)
+const isWindowsDrivePath = (p) => /^[a-zA-Z]:[\\/]/.test(p)
+
+function canonicalRealpath(p) {
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(p)
+    : fs.realpathSync(p)
+}
+
+function resolveWithRealAncestors(targetPath, depth = 0) {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error(`rejected: too many symbolic links while resolving ${targetPath}`)
+  }
+  try {
+    return canonicalRealpath(targetPath)
+  } catch (error) {
+    if (!error || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) throw error
+  }
+  try {
+    const stat = fs.lstatSync(targetPath)
+    if (stat.isSymbolicLink()) {
+      const linkTarget = fs.readlinkSync(targetPath)
+      const resolvedTarget = path.resolve(path.dirname(targetPath), linkTarget)
+      return resolveWithRealAncestors(resolvedTarget, depth + 1)
+    }
+  } catch {
+    // targetPath does not exist; walk up to nearest existing ancestor below
+  }
+  const missingSegments = []
+  let current = targetPath
+  while (true) {
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return path.resolve(targetPath)
+    }
+    missingSegments.unshift(path.basename(current))
+    current = parent
+    try {
+      const realAncestor = canonicalRealpath(current)
+      return path.join(realAncestor, ...missingSegments)
+    } catch (error) {
+      if (!error || (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')) throw error
+      try {
+        const stat = fs.lstatSync(current)
+        if (stat.isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(current)
+          const resolvedTarget = path.resolve(path.dirname(current), linkTarget)
+          return path.join(resolveWithRealAncestors(resolvedTarget, depth + 1), ...missingSegments)
+        }
+      } catch {
+        // continue walking up
+      }
+    }
+  }
+}
+
+function isInsideBase(realBase, resolvedCandidate) {
+  const rel = path.relative(comparePath(realBase), comparePath(resolvedCandidate))
+  if (rel === '') return true
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false
+  return true
+}
 
 export function apply(ctx) {
   const subprocess = ctx.subprocess
@@ -82,15 +147,27 @@ export function apply(ctx) {
     return policy === undefined ? undefined : policy.workspaceRoot
   }
 
-  function ensureInside(raw, base, label) {
+  function ensureInside(raw, base, label, options = {}) {
     const candidate = String(raw ?? '').trim()
-    if (!candidate || base === undefined) throw new Error(`${label} is required`)
-    const c = normalizeTail(candidate)
-    const w = normalizeTail(base)
-    if (c !== w && !c.startsWith(w + '/') && !c.startsWith(w + '\\')) {
-      throw new Error(`rejected: ${label} ${candidate} is outside this session workspace ${base}`)
+    const baseText = base === undefined || base === null ? '' : String(base).trim()
+    if (!candidate || !baseText) throw new Error(`${label} is required`)
+    let realBase
+    try {
+      realBase = canonicalRealpath(path.resolve(baseText))
+    } catch {
+      throw new Error(`rejected: workspace ${baseText} does not exist`)
     }
-    return candidate
+    if (options.requireAbsolute && !path.isAbsolute(candidate)) {
+      throw new Error(`rejected: ${label} ${candidate} is outside this session workspace ${realBase}`)
+    }
+    if (options.requireRelative && (path.isAbsolute(candidate) || isWindowsDrivePath(candidate) || /^[\\/]/.test(candidate))) {
+      throw new Error(`rejected: ${label} ${candidate} must be relative to ${realBase}`)
+    }
+    const resolvedCandidate = resolveWithRealAncestors(path.resolve(realBase, candidate))
+    if (!isInsideBase(realBase, resolvedCandidate)) {
+      throw new Error(`rejected: ${label} ${candidate} is outside this session workspace ${realBase}`)
+    }
+    return resolvedCandidate
   }
 
   async function sha256(path, cwd, signal) {
@@ -158,10 +235,9 @@ export function apply(ctx) {
       locations: [{ path: args.human_doc }],
     }),
     async execute(args, exec) {
-      const root = ensureInside(String(args.project_root ?? ''), sessionRoot(exec), 'project_root')
+      const root = ensureInside(String(args.project_root ?? ''), sessionRoot(exec), 'project_root', { requireAbsolute: true })
       if (!STAGES.includes(args.stage)) throw new Error(`stage must be one of ${STAGES.join('/')}`)
-      const docPath = `${root.replace(/[\\/]+$/, '')}/${String(args.human_doc).replace(/^[\\/]+/, '')}`
-      ensureInside(docPath, root, 'human_doc')
+      const docPath = ensureInside(String(args.human_doc ?? ''), root, 'human_doc', { requireRelative: true })
       const digest = await sha256(docPath, root, exec.signal)
       const labels = Array.isArray(args.options) && args.options.length > 0 ? args.options.map(String) : [...STAGE_OPTIONS[args.stage]]
       const approve = String(args.approve ?? STAGE_OPTIONS[args.stage][0])
@@ -242,14 +318,22 @@ export function apply(ctx) {
       locations: [{ path: args.output }],
     }),
     async execute(args, exec) {
-      const root = ensureInside(String(args.project_root ?? ''), sessionRoot(exec), 'project_root')
+      const root = ensureInside(String(args.project_root ?? ''), sessionRoot(exec), 'project_root', { requireAbsolute: true })
+      const source = ensureInside(args.source, root, 'source')
+      const output = ensureInside(args.output, root, 'output')
+      const modelContract = ensureInside(args.model_contract, root, 'model_contract')
+      if (!Array.isArray(args.code) || args.code.length === 0) throw new Error('code is required')
+      const code = args.code.map((item, idx) => ensureInside(item, root, `code[${idx}]`))
+      if (!Array.isArray(args.validation) || args.validation.length === 0) throw new Error('validation is required')
+      const validation = args.validation.map((item, idx) => ensureInside(item, root, `validation[${idx}]`))
+      const input = (args.input ?? []).map((item, idx) => ensureInside(item, root, `input[${idx}]`))
       const harnessCommand = await resolveHarnessCommand(subprocess)
       const argv = [...harnessCommand, 'freeze', '--kind', 'results', '--project', root,
-        '--source', args.source, '--output', args.output, '--run-id', args.run_id,
-        '--model-contract', args.model_contract]
-      for (const item of args.code) argv.push('--code', item)
-      for (const item of args.validation) argv.push('--validation', item)
-      for (const item of args.input ?? []) argv.push('--input', item)
+        '--source', source, '--output', output, '--run-id', args.run_id,
+        '--model-contract', modelContract]
+      for (const item of code) argv.push('--code', item)
+      for (const item of validation) argv.push('--validation', item)
+      for (const item of input) argv.push('--input', item)
       if (args.command !== undefined) argv.push('--command', args.command)
       const handle = subprocess.spawn({
         argv,
