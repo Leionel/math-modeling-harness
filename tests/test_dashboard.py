@@ -196,6 +196,60 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_snapshot_cache_reuses_unchanged_and_recomputes_on_force_or_edit(self) -> None:
+        calls: list[str] = []
+
+        def fake_tool(root: Path, name: str, **kwargs: object) -> dict[str, object]:
+            calls.append(name)
+            if name == "get_run_state":
+                return {"gate_status": "BLOCKED", "first_blocked_gate": "M1", "gates_passed": [], "blockers": []}
+            return {"artifacts": []}
+
+        manifest_path = console.resolve_control_path(self.project, "run_manifest.json")
+        original = manifest_path.read_bytes()
+        self.addCleanup(manifest_path.write_bytes, original)
+
+        with patch.object(console, "_tool", side_effect=fake_tool):
+            first = json.loads(self.get("/api/snapshot")[1])
+            second = json.loads(self.get("/api/snapshot")[1])
+            self.assertEqual(first, second)
+            self.assertEqual(calls.count("get_run_state"), 1)
+
+            self.get("/api/snapshot?force=1")
+            self.assertEqual(calls.count("get_run_state"), 2)
+
+            manifest_path.write_bytes(original + b"\n")
+            self.get("/api/snapshot")
+            self.assertEqual(calls.count("get_run_state"), 3)
+
+            self.get("/api/snapshot")
+            self.assertEqual(calls.count("get_run_state"), 3)
+
+    def test_snapshot_cache_is_scoped_per_server_instance(self) -> None:
+        def healthy_tool(root: Path, name: str, **kwargs: object) -> dict[str, object]:
+            return {"gate_status": "BLOCKED", "first_blocked_gate": "M1", "gates_passed": [], "blockers": []} if name == "get_run_state" else {"artifacts": []}
+
+        def error_tool(root: Path, name: str, **kwargs: object) -> dict[str, object]:
+            return {"gate_status": "ERROR", "errors": ["fresh server error"]} if name == "get_run_state" else {"artifacts": []}
+
+        with patch.object(console, "_tool", side_effect=healthy_tool):
+            first = json.loads(self.get("/api/snapshot")[1])
+        self.assertEqual(first["gate_status"], "BLOCKED")
+
+        second_server = ThreadingHTTPServer(("127.0.0.1", 0), console.Handler)
+        thread = threading.Thread(target=second_server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (second_server.shutdown(), second_server.server_close()))
+        second_url = f"http://127.0.0.1:{second_server.server_address[1]}/api/snapshot"
+
+        with (
+            patch.object(console, "_tool", side_effect=error_tool),
+            urllib.request.urlopen(second_url, timeout=20) as response,
+        ):
+            second = json.loads(response.read())
+        self.assertEqual(second["gate_status"], "ERROR")
+        self.assertEqual(second["status_errors"], ["fresh server error"])
+
 
 if __name__ == "__main__":
     unittest.main()
