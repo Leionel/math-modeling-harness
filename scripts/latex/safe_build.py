@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -19,28 +18,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import rel_path, resolve_path, sha256_file, write_json  # noqa: E402
+from latex._common import SOURCE_EXTENSIONS, copy_new, tree_hash, write_new  # noqa: E402
 from latex.template_usage import validate_template_usage  # noqa: E402
 
 
 BLOCKED_TOKENS = (r"\write18", r"\immediate\write18", r"\input|", r"\openout18", r"\usepackage{shellesc}")
 PATH_COMMAND_RE = re.compile(r"\\(?:input|include|includegraphics|bibliography|addbibresource)\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
-SOURCE_EXTENSIONS = {
-    ".tex", ".bib", ".cls", ".sty", ".bst", ".bbx", ".cbx", ".lbx", ".cfg", ".def", ".fd",
-    ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".tikz", ".pgf", ".pgfplots",
-    ".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2",
-    ".csv", ".tsv", ".dat", ".json", ".yaml", ".yml", ".xml",
-    ".py", ".m", ".r", ".jl", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".lua", ".txt",
-}
-
-
-def tree_hash(root: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(item for item in root.rglob("*") if item.is_file() and ".git" not in item.parts):
-        relative = path.relative_to(root).as_posix().encode("utf-8")
-        digest.update(len(relative).to_bytes(4, "big"))
-        digest.update(relative)
-        digest.update(bytes.fromhex(sha256_file(path)))
-    return digest.hexdigest()
 
 
 def scan_sources(root: Path) -> list[str]:
@@ -170,29 +153,16 @@ def main() -> int:
             run_stderr = f"Required LaTeX build tool not found: {command[0]} ({exc})"
         log_path = isolated / entrypoint.with_suffix(".log")
         pdf_path = isolated / entrypoint.with_suffix(".pdf")
+        copied_log = receipt_path.with_suffix(".log")
         if log_path.is_file():
-            receipt_path.parent.mkdir(parents=True, exist_ok=True)
-            copied_log = receipt_path.with_suffix(".log")
-            if copied_log.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {copied_log}; pass --force")
-            shutil.copy2(log_path, copied_log)
-            log_ref = {"path": rel_path(copied_log, project_root)}
-            if args.integrity_mode == "submission":
-                log_ref["sha256"] = sha256_file(copied_log)
+            copy_new(log_path, copied_log, force=args.force)
         else:
-            receipt_path.parent.mkdir(parents=True, exist_ok=True)
-            copied_log = receipt_path.with_suffix(".log")
-            if copied_log.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {copied_log}; pass --force")
-            copied_log.write_text(run_stdout + "\n--- STDERR ---\n" + run_stderr, encoding="utf-8")
-            log_ref = {"path": rel_path(copied_log, project_root)}
-            if args.integrity_mode == "submission":
-                log_ref["sha256"] = sha256_file(copied_log)
+            write_new(copied_log, run_stdout + "\n--- STDERR ---\n" + run_stderr, force=args.force)
+        log_ref = {"path": rel_path(copied_log, project_root)}
+        if args.integrity_mode == "submission":
+            log_ref["sha256"] = sha256_file(copied_log)
         if exit_code == 0 and pdf_path.is_file():
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            if output_path.exists() and not args.force:
-                raise FileExistsError(f"refusing to overwrite existing file: {output_path}; pass --force")
-            shutil.copy2(pdf_path, output_path)
+            copy_new(pdf_path, output_path, force=args.force)
             output_ref = {"path": rel_path(output_path, project_root)}
             if args.integrity_mode == "submission":
                 output_ref["sha256"] = sha256_file(output_path)
