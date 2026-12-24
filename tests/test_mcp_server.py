@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import hashlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "scripts" / "mcp_server.py"
@@ -153,7 +156,12 @@ class WhitelistTest(unittest.TestCase):
     def test_empty_or_missing_whitelist_denies_everything(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError) as caught:
             mcp_server.ensure_allowed(self.inside, {})
-        self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, message)
+        self.assertNotIn("MCP row's env", message)
+        self.assertIn("':'", message)
+        self.assertIn("';'", message)
+        self.assertIn("/path/to/projects", message)
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.ensure_allowed(self.inside, {mcp_server.ALLOWED_ROOTS_ENV: ""})
 
@@ -317,7 +325,11 @@ class ProtocolEndToEndTest(unittest.TestCase):
             client.initialize()
             result = self.call(client, "ai_status", {"project_root": str(self.project)})
             self.assertTrue(result.get("isError"))
-            self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, result["content"][0]["text"])
+            message = result["content"][0]["text"]
+            self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, message)
+            self.assertNotIn("MCP row's env", message)
+            self.assertIn("':'", message)
+            self.assertIn("';'", message)
         finally:
             client.close()
 
@@ -350,10 +362,6 @@ class ProtocolEndToEndTest(unittest.TestCase):
             self.assertEqual(client.receive(identifier)["result"], {})
         finally:
             client.close()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ComputedToolTest(unittest.TestCase):
@@ -440,3 +448,174 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+
+class OutputSchemaContractTest(unittest.TestCase):
+    """Every advertised tool must publish a valid outputSchema matching runtime structuredContent."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="mcp-schema-")
+        self.root = Path(self.temp.name)
+        self.project = self.root / "project"
+        init = subprocess.run(
+            [
+                sys.executable, str(CLI), "init",
+                "--project", str(self.project),
+                "--competition", "cumcm",
+                "--preset", "sprint",
+                "--json",
+            ],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stdout + init.stderr)
+        self.empty_dir = self.root / "uninitialized"
+        self.empty_dir.mkdir()
+        self.env = {
+            mcp_server.ALLOWED_ROOTS_ENV: str(self.root),
+            "MATH_HARNESS_ALLOW_REVIEW_TOOL": "1",
+        }
+        self.schemas = {
+            tool["name"]: tool["outputSchema"]
+            for tool in mcp_server.visible_tools(self.env)
+        }
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _validate(self, tool_name: str, payload: dict) -> None:
+        schema = self.schemas[tool_name]
+        jsonschema.Draft202012Validator(schema).validate(payload)
+
+    def test_every_advertised_output_schema_is_valid_and_computed_tools_are_distinct(self) -> None:
+        all_tools = EXPECTED_TOOLS | READ_ONLY_COMPUTED_TOOLS | MUTATING_TOOLS
+        self.assertEqual(set(self.schemas), all_tools)
+        for name, schema in self.schemas.items():
+            jsonschema.Draft202012Validator.check_schema(schema)
+            if name in EXPECTED_TOOLS:
+                self.assertEqual(schema, mcp_server.OUTPUT_SCHEMA, name)
+            else:
+                self.assertNotEqual(schema, mcp_server.OUTPUT_SCHEMA, name)
+        computed_serialized = [
+            json.dumps(self.schemas[name], sort_keys=True)
+            for name in sorted(READ_ONLY_COMPUTED_TOOLS | MUTATING_TOOLS)
+        ]
+        self.assertEqual(len(computed_serialized), len(set(computed_serialized)))
+
+    def test_all_argv_facades_conform_to_advertised_output_schema(self) -> None:
+        for tool_name in sorted(EXPECTED_TOOLS):
+            result = mcp_server.call_tool(
+                tool_name,
+                {"project_root": str(self.project), **sample_arguments(tool_name)},
+                self.env,
+            )
+            self.assertNotIn("isError", result, (tool_name, result))
+            self._validate(tool_name, result["structuredContent"])
+
+    def test_all_computed_tools_conform_to_advertised_output_schema(self) -> None:
+        # get_run_state: normal blocked project + error branch on uninitialized directory
+        state_ok = mcp_server.call_tool("get_run_state", {"project_root": str(self.project)}, self.env)
+        self._validate("get_run_state", state_ok["structuredContent"])
+        state_err = mcp_server.call_tool("get_run_state", {"project_root": str(self.empty_dir)}, self.env)
+        self.assertEqual(state_err["structuredContent"]["gate_status"], "ERROR")
+        self._validate("get_run_state", state_err["structuredContent"])
+
+        # check_gate: failing gate verdict
+        gate = mcp_server.call_tool("check_gate", {"project_root": str(self.project), "gate": "M1"}, self.env)
+        self._validate("check_gate", gate["structuredContent"])
+
+        # list_artifacts: normal project + absent DAG branch
+        listed = mcp_server.call_tool("list_artifacts", {"project_root": str(self.project)}, self.env)
+        self._validate("list_artifacts", listed["structuredContent"])
+        listed_missing = mcp_server.call_tool("list_artifacts", {"project_root": str(self.empty_dir)}, self.env)
+        self.assertTrue(listed_missing["structuredContent"]["errors"])
+        self._validate("list_artifacts", listed_missing["structuredContent"])
+
+        # verify_artifact: existing node + unknown artifact + absent DAG
+        first_id = listed["structuredContent"]["artifacts"][0]["artifact_id"]
+        verified = mcp_server.call_tool(
+            "verify_artifact",
+            {"project_root": str(self.project), "artifact_id": first_id},
+            self.env,
+        )
+        self._validate("verify_artifact", verified["structuredContent"])
+        missing_node = mcp_server.call_tool(
+            "verify_artifact",
+            {"project_root": str(self.project), "artifact_id": "ART-NOPE"},
+            self.env,
+        )
+        self.assertFalse(missing_node["structuredContent"]["verified"])
+        self._validate("verify_artifact", missing_node["structuredContent"])
+        empty_dag = mcp_server.call_tool(
+            "verify_artifact",
+            {"project_root": str(self.empty_dir), "artifact_id": "ART-ANY"},
+            self.env,
+        )
+        self.assertFalse(empty_dag["structuredContent"]["verified"])
+        self._validate("verify_artifact", empty_dag["structuredContent"])
+
+        # request_review: enabled mutating tool
+        review = mcp_server.call_tool("request_review", {"project_root": str(self.project)}, self.env)
+        self._validate("request_review", review["structuredContent"])
+
+    def test_console_script_entry_point_is_registered_and_runs_from_any_cwd(self) -> None:
+        pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertRegex(
+            pyproject_text,
+            r'(?m)^harness-mcp\s*=\s*"scripts\.mcp_server:main"\s*$',
+        )
+        executable = shutil.which("harness-mcp")
+        if executable is None:
+            self.skipTest("harness-mcp console script is not installed on PATH")
+        with tempfile.TemporaryDirectory(prefix="mcp-cwd-") as clean_cwd:
+            proc = subprocess.Popen(
+                [executable],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=clean_cwd,
+                env={**os.environ, "PYTHONUTF8": "1"},
+            )
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                requests = [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": mcp_server.PROTOCOL_VERSION,
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "0"},
+                        },
+                    },
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                ]
+                for item in requests:
+                    proc.stdin.write((json.dumps(item) + "\n").encode("utf-8"))
+                proc.stdin.flush()
+                proc.stdin.close()
+                init_resp = json.loads(proc.stdout.readline().decode("utf-8"))
+                list_resp = json.loads(proc.stdout.readline().decode("utf-8"))
+                self.assertEqual(init_resp["result"]["serverInfo"]["name"], mcp_server.SERVER_NAME)
+                tools = {row["name"]: row["outputSchema"] for row in list_resp["result"]["tools"]}
+                self.assertEqual(set(tools), EXPECTED_TOOLS | READ_ONLY_COMPUTED_TOOLS)
+                for name in READ_ONLY_COMPUTED_TOOLS:
+                    self.assertNotEqual(tools[name], mcp_server.OUTPUT_SCHEMA, name)
+                proc.wait(timeout=10)
+                self.assertEqual(proc.returncode, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None and not stream.closed:
+                        stream.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

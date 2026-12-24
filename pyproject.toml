@@ -12,6 +12,7 @@ dependencies = ["PyYAML>=6", "jsonschema>=4"]
 
 [project.scripts]
 harness = "scripts.harness:main"
+harness-mcp = "scripts.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

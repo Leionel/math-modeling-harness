@@ -16,7 +16,8 @@ experiment, writing and review, with every result traceable to a receipt](assets
 Mathematical modeling is the first domain-specific testbed. What the project
 actually builds is infrastructure for long-running agents: any agent — Codex,
 Claude Code, Cursor, or your own loop — reaches the same verified runtime through
-MCP, and a human watches the identical read path in a console.
+MCP ([client setup guide](docs/MCP_ARCHITECTURE.md#client-setup)), and a human
+watches the identical read path in a console.
 
 ```text
    Agent layer            Problem Analyst · Modeling · Experiment · Paper
