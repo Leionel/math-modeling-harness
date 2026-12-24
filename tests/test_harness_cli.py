@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -328,6 +331,102 @@ class HarnessCliTest(unittest.TestCase):
         checklist = (self.project / ".harness" / "views" / "SUBMISSION_STATE.md").read_text(encoding="utf-8")
         self.assertIn("AI usage is explicitly and consistently declared (current: `unknown`)", checklist)
         self.assertIn("does not assert submission readiness", checklist)
+
+    def test_execute_json_failure_reports_stderr_path_and_tail(self) -> None:
+        self.init()
+        failed = self.run_cli(
+            "execute", "--project", str(self.project), "--stage", "smoke", "--json",
+            "--", sys.executable, "-c",
+            "import sys; print('stdout-msg'); sys.stderr.write('traceback-tail-msg\\n'); sys.exit(5)",
+        )
+        self.assertEqual(failed.returncode, 5)
+        payload = json.loads(failed.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["exit_code"], 5)
+        self.assertTrue(payload["stdout_path"].endswith(".stdout"))
+        self.assertTrue(payload["stderr_path"].endswith(".stderr"))
+        self.assertIn("traceback-tail-msg", payload["stderr_tail"])
+
+    @unittest.skipIf(os.name == "nt", "SIGINT cancellation test requires POSIX signals")
+    def test_execute_sigint_waits_for_cancelled_receipt_and_exits_130(self) -> None:
+        self.init()
+        marker = self.project / "ready.flag"
+        script = (
+            "from pathlib import Path; import time; "
+            f"Path({str(marker)!r}).write_text('ready', encoding='utf-8'); "
+            "time.sleep(30)"
+        )
+        proc = subprocess.Popen(
+            [
+                sys.executable, str(CLI), "execute", "--project", str(self.project),
+                "--stage", "full", "--json",
+                "--", sys.executable, "-c", script,
+            ],
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        deadline = time.monotonic() + 10.0
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), "child did not reach ready state")
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 130, stdout + stderr)
+        summary = json.loads(stdout)
+        self.assertFalse(summary["ok"])
+        self.assertIsNone(summary["exit_code"])
+        receipt = json.loads(Path(summary["receipt"]).read_text(encoding="utf-8"))
+        self.assertEqual(receipt["metadata"]["outcome"], "cancelled")
+        self.assertEqual(receipt["metadata"]["failure_reason"], "interrupted")
+        index = self.read("run_index.json")
+        self.assertEqual([row["receipt_id"] for row in index["receipts"]], [receipt["receipt_id"]])
+
+    def test_execute_retry_replays_without_repeating_flags_and_increments_generation(self) -> None:
+        self.init()
+        (self.project / "data.txt").write_text("123\n", encoding="utf-8")
+        script_file = self.project / "solve.py"
+        script_file.write_text(
+            "from pathlib import Path\nimport sys\n"
+            "if Path('data.txt').read_text(encoding='utf-8').strip() == '123':\n"
+            "    sys.stderr.write('initial bug\\n')\n"
+            "    sys.exit(1)\n"
+            "Path('out.txt').write_text('solved\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        first = self.run_cli(
+            "execute", "--project", str(self.project), "--stage", "full",
+            "--input", "data.txt", "--output-artifact", "out.txt",
+            "--seed", "7", "--note", "first try", "--json",
+            "--", sys.executable, "solve.py",
+        )
+        self.assertEqual(first.returncode, 3)  # missing declared output out.txt
+        first_summary = json.loads(first.stdout)
+        first_id = first_summary["receipt_id"]
+        self.assertIn("initial bug", first_summary["stderr_tail"])
+
+        # Fix the input/bug and retry with only --retry <receipt_id>
+        (self.project / "data.txt").write_text("456\n", encoding="utf-8")
+        retried = self.run_cli(
+            "execute", "--project", str(self.project), "--retry", first_id,
+            "--note", "after fix", "--json",
+        )
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        retried_summary = json.loads(retried.stdout)
+        self.assertTrue(retried_summary["ok"])
+        retried_receipt = json.loads(Path(retried_summary["receipt"]).read_text(encoding="utf-8"))
+        self.assertEqual(retried_receipt["supersedes_receipt_id"], first_id)
+        self.assertEqual(retried_receipt["generation"], 2)
+        self.assertEqual(retried_receipt["stage"], "full")
+        self.assertEqual(retried_receipt["seed"], 7)
+        self.assertEqual(retried_receipt["metadata"]["note"], "after fix")
+        self.assertEqual((self.project / "out.txt").read_text(encoding="utf-8"), "solved\n")
+        index = self.read("run_index.json")
+        self.assertEqual(len(index["receipts"]), 2)
+        self.assertEqual(index["receipts"][1]["supersedes_receipt_id"], first_id)
+        self.assertEqual(index["receipts"][1]["generation"], 2)
 
 
 if __name__ == "__main__":

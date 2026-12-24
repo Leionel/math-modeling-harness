@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import signal
 import subprocess
 import sys
 import uuid
@@ -327,7 +328,19 @@ def _init(args: argparse.Namespace) -> int:
 def _dispatch(command: list[str], root: Path) -> int:
     # Keep child stdout/stderr and exit code transparent: the CLI is not a
     # wrapper around Gate policy and does not reinterpret checker results.
-    return subprocess.run(command, cwd=str(root), env=child_env(), check=False).returncode
+    proc = subprocess.Popen(command, cwd=str(root), env=child_env())
+    interrupted = False
+    while True:
+        try:
+            returncode = proc.wait()
+            return 130 if interrupted and returncode == 0 else returncode
+        except KeyboardInterrupt:
+            interrupted = True
+            if proc.poll() is None:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                except (OSError, ValueError):
+                    proc.terminate()
 
 
 def _check(args: argparse.Namespace, gate: str | None = None) -> int:
@@ -390,11 +403,16 @@ def _run(args: argparse.Namespace) -> int:
     state = None
     if isinstance(manifest_value, Mapping) and manifest_value.get("schema_version") == "2.0":
         state = load_runtime_state(manifest, project_root=root, allow_legacy=False)
-    if args.run_id is None:
+    retry_id = getattr(args, "retry", None)
+    if not retry_id and not args.stage:
+        raise ValueError("execute requires --stage unless --retry is used")
+    if args.run_id is None and not retry_id:
         args.run_id = manifest_value.get("run_id") if isinstance(manifest_value, Mapping) else None
         if not isinstance(args.run_id, str) or not args.run_id:
             raise ValueError("run requires --run-id when run_manifest.json is absent")
-    receipt = args.receipt or f"receipts/{args.stage}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}.json"
+    receipt = args.receipt
+    if not receipt and not retry_id:
+        receipt = f"receipts/{args.stage}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}.json"
     if args.index:
         index = args.index
     elif state is not None:
@@ -403,21 +421,35 @@ def _run(args: argparse.Namespace) -> int:
         index = rel_path(index_path, root)
     else:
         index = "run_index.json"
-    command = [sys.executable, str(SCRIPT_DIR / "run_and_record.py"), "--run-id", args.run_id, "--stage", args.stage, "--receipt", receipt, "--index", index, "--project-root", str(root)]
+    command = [sys.executable, str(SCRIPT_DIR / "run_and_record.py"), "--index", index, "--project-root", str(root)]
     if state is not None:
         command[2:2] = ["--manifest", str(manifest)]
     else:
         command[2:2] = ["--v2", "--integrity-mode", args.preset]
+    if retry_id:
+        command.extend(["--retry", retry_id])
+    if args.run_id:
+        command.extend(["--run-id", args.run_id])
+    if args.stage:
+        command.extend(["--stage", args.stage])
+    if receipt:
+        command.extend(["--receipt", receipt])
     if args.selected:
         command.append("--selected")
     if args.freeze:
         command.append("--freeze")
     if getattr(args, "supersedes_receipt", None):
         command.extend(["--supersedes-receipt", args.supersedes_receipt])
+    if getattr(args, "note", None) is not None:
+        command.extend(["--note", args.note])
     if args.seed is not None:
         command.extend(["--seed", str(args.seed)])
     if args.timeout is not None:
         command.extend(["--timeout", str(args.timeout)])
+    if getattr(args, "json", False):
+        command.append("--json")
+    if getattr(args, "quiet", False):
+        command.append("--quiet")
     for path in args.input:
         command.extend(["--input", path])
     for path in args.output_artifact:
@@ -428,8 +460,9 @@ def _run(args: argparse.Namespace) -> int:
         command.extend(["--covers-question", value])
     for value in getattr(args, "covers_contract_item", []):
         command.extend(["--covers-contract-item", value])
-    command.append("--")
-    command.extend(args.command)
+    if args.command:
+        command.append("--")
+        command.extend(args.command)
     return _dispatch(command, root)
 
 
@@ -1260,7 +1293,7 @@ def build_parser() -> argparse.ArgumentParser:
         command_parser = sub.add_parser(name, help=help_text)
         _add_common(command_parser)
         command_parser.add_argument("--manifest", default=None)
-        command_parser.add_argument("--stage", required=True, choices=("safety", "smoke", "full", "freeze", "evidence", "qa", "review", "submission"))
+        command_parser.add_argument("--stage", choices=("safety", "smoke", "full", "freeze", "evidence", "qa", "review", "submission"))
         command_parser.add_argument("--run-id")
         command_parser.add_argument("--receipt")
         command_parser.add_argument("--index")
@@ -1268,8 +1301,11 @@ def build_parser() -> argparse.ArgumentParser:
         command_parser.add_argument("--selected", action="store_true")
         command_parser.add_argument("--freeze", action="store_true")
         command_parser.add_argument("--supersedes-receipt", help="id of earlier receipt this command supersedes in the same run/stage")
+        command_parser.add_argument("--retry", help="receipt id to retry; reloads stage, inputs, outputs, coverage, and command and sets --supersedes-receipt")
+        command_parser.add_argument("--note", default=None, help="optional note recorded in receipt metadata")
         command_parser.add_argument("--seed", type=int)
         command_parser.add_argument("--timeout", type=int, help="command time limit in seconds")
+        command_parser.add_argument("--quiet", action="store_true", help="disable live streaming of child output")
         command_parser.add_argument("--input", action="append", default=[])
         command_parser.add_argument("--output-artifact", action="append", default=[])
         command_parser.add_argument("--covers-model", action="append", default=[], help="model id exercised by a smoke command")

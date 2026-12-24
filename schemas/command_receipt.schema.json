@@ -39,6 +39,20 @@
               }
             }
           }
+        },
+        {
+          "required": ["metadata"],
+          "properties": {
+            "exit_code": {"type": "null"},
+            "metadata": {
+              "type": "object",
+              "required": ["outcome", "failure_reason"],
+              "properties": {
+                "outcome": {"const": "cancelled"},
+                "failure_reason": {"const": "interrupted"}
+              }
+            }
+          }
         }
       ],
       "required": ["schema_version", "receipt_id", "command_id", "run_id", "stage", "argv", "cwd", "exit_code", "started_at", "finished_at", "stdout_path", "stderr_path", "input_refs", "output_refs"],
