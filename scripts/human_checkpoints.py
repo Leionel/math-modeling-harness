@@ -46,8 +46,9 @@ def record_decision(
     note: str = "",
     actor_class: str = "human",
 ) -> dict[str, Any]:
+    stage = stage.strip().lower()
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", stage) is None:
-        raise ValueError("checkpoint stage must match [a-z0-9][a-z0-9_-]* (lowercase)")
+        raise ValueError("checkpoint stage must match [a-z0-9][a-z0-9_-]*")
     if not role.strip():
         raise ValueError("--role must name the deciding role; it is recorded as a declaration, not a verified identity")
     if actor_class not in ACTOR_CLASSES:
@@ -59,7 +60,7 @@ def record_decision(
     if not isinstance(manifest, dict):
         raise ValueError("run manifest must be an object")
     if manifest.get("schema_version") != "2.0":
-        raise ValueError("checkpoint approve requires a v2 run manifest")
+        raise ValueError("human checkpoint decisions require a v2 run manifest")
     decisions_dir = root / DECISION_DIR
     decisions_dir.mkdir(parents=True, exist_ok=True)
     existing = sorted(decisions_dir.glob("*.json"))
@@ -112,3 +113,23 @@ def record_decision(
         "previous_decision_sha256": previous_hash,
         "manifest_rows": len(rows),
     }
+
+
+def list_decisions(root: Path) -> list[dict[str, Any]]:
+    manifest_path = resolve_manifest_path(root)
+    manifest = load_structured(manifest_path)
+    if not isinstance(manifest, dict):
+        raise ValueError("run manifest must be an object")
+    if manifest.get("schema_version") != "2.0":
+        raise ValueError("human checkpoint decisions require a v2 run manifest")
+    rows = manifest.get("human_checkpoints", [])
+    if not isinstance(rows, list):
+        raise ValueError("run_manifest.human_checkpoints must be an array")
+    decisions: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        item.setdefault("actor_class", "human")
+        decisions.append(item)
+    return decisions

@@ -1134,7 +1134,33 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--manifest", default=None)
     status.set_defaults(handler=lambda args: _status(args))
 
-    checkpoint = sub.add_parser("checkpoint", help="name a coherent run state so a branch can be forked from it")
+    gate = sub.add_parser("gate", help="record or list human review gate decisions")
+    gate_sub = gate.add_subparsers(dest="gate_action", required=True)
+    for action_name, action_help in (
+        ("approve", "record a human gate approval (append-only evidence + manifest row)"),
+        ("reject", "record a human gate rejection (append-only evidence + manifest row)"),
+    ):
+        gate_decision = gate_sub.add_parser(action_name, help=action_help)
+        _add_common(gate_decision)
+        gate_decision.add_argument("stage", help="gate stage (e.g. M1 or w1; normalized to lowercase)")
+        gate_decision.add_argument("--role", required=True, help="deciding role; recorded as a declaration, not a verified identity")
+        gate_decision.add_argument(
+            "--actor",
+            dest="actor_class",
+            default="human",
+            choices=("human", "agent"),
+            help="who actually made the call; a Gate that needs a human checkpoint only counts human rows",
+        )
+        gate_decision.add_argument("--note", default="")
+        gate_decision.set_defaults(handler=_gate)
+    gate_list = gate_sub.add_parser("list", help="list recorded human gate decisions")
+    _add_common(gate_list)
+    gate_list.set_defaults(handler=_gate)
+
+    checkpoint = sub.add_parser(
+        "checkpoint",
+        help="manage run-state snapshots for branching (retains 'approve' as a compatibility alias for 'harness gate approve')",
+    )
     checkpoint_sub = checkpoint.add_subparsers(dest="checkpoint_action", required=True)
     checkpoint_create = checkpoint_sub.add_parser("create", help="record one checkpoint under .harness/checkpoints/")
     _add_common(checkpoint_create)
@@ -1148,11 +1174,14 @@ def build_parser() -> argparse.ArgumentParser:
     checkpoint_list = checkpoint_sub.add_parser("list", help="list recorded checkpoints")
     _add_common(checkpoint_list)
     checkpoint_list.set_defaults(handler=_checkpoint)
-    checkpoint_approve = checkpoint_sub.add_parser("approve", help="record one human checkpoint decision (append-only evidence + manifest row)")
+    checkpoint_approve = checkpoint_sub.add_parser(
+        "approve",
+        help="compatibility alias for 'harness gate approve' (records one human checkpoint decision)",
+    )
     _add_common(checkpoint_approve)
-    checkpoint_approve.add_argument("stage", help="checkpoint stage, lowercase (e.g. w1)")
+    checkpoint_approve.add_argument("stage", help="checkpoint stage (e.g. M1 or w1; normalized to lowercase)")
     checkpoint_approve.add_argument("--role", required=True, help="deciding role; recorded as a declaration, not a verified identity")
-    checkpoint_approve.add_argument("--decision", required=True, choices=("approve", "reject"))
+    checkpoint_approve.add_argument("--decision", default="approve", choices=("approve", "reject"))
     checkpoint_approve.add_argument(
         "--actor",
         dest="actor_class",
@@ -1163,10 +1192,20 @@ def build_parser() -> argparse.ArgumentParser:
     checkpoint_approve.add_argument("--note", default="")
     checkpoint_approve.set_defaults(handler=_checkpoint)
 
-    mode = sub.add_parser("mode", help="record how much of this run an agent may drive unattended")
+    mode = sub.add_parser("mode", help="inspect or record how much of this run an agent may drive unattended")
     _add_common(mode)
-    mode.add_argument("value", choices=("auto", "accept-edits"), help="auto: no prompts except at a human Gate; accept-edits: confirm file edits")
-    mode.add_argument("--set-by", required=True, help="who changed the mode; recorded as a declaration, not a verified identity")
+    mode.add_argument(
+        "value",
+        nargs="?",
+        default=None,
+        choices=("auto", "accept-edits"),
+        help="auto: no prompts except at a human Gate; accept-edits: confirm file edits; omit to inspect current mode",
+    )
+    mode.add_argument(
+        "--set-by",
+        default=None,
+        help="who changed the mode; required when setting a mode (recorded as a declaration, not a verified identity)",
+    )
     mode.set_defaults(handler=_mode)
 
     fork = sub.add_parser("fork", help="copy a checkpointed run state into a new project root")
@@ -1568,6 +1607,45 @@ def _status(args: argparse.Namespace) -> int:
     return _dispatch(command, root)
 
 
+def _record_human_decision(args: argparse.Namespace, *, decision: str) -> int:
+    root = _project(args)
+    document = human_checkpoints.record_decision(
+        root, args.stage, args.role, decision, note=args.note, actor_class=args.actor_class
+    )
+    result = {
+        "ok": True,
+        "schema_version": "1.0",
+        "checkpoint": document["checkpoint"],
+        "decision": document["decision"],
+        "actor_class": document["actor_class"],
+        "artifact": document["artifact"],
+        "previous_decision_sha256": document["previous_decision_sha256"],
+        "manifest_rows": document["manifest_rows"],
+    }
+    chained = "chained to previous decision" if document["previous_decision_sha256"] else "first decision"
+    counted = "it does not clear the Gate" if document["actor_class"] == "agent" else "role is a declaration, not a verified identity"
+    _emit(result, machine=args.json, human=(
+        f"checkpoint {document['checkpoint']}: {document['decision']} recorded as {document['artifact']} "
+        f"({chained}, actor={document['actor_class']}); {counted}"
+    ))
+    return 0
+
+
+def _gate(args: argparse.Namespace) -> int:
+    if args.gate_action in ("approve", "reject"):
+        return _record_human_decision(args, decision=args.gate_action)
+    rows = human_checkpoints.list_decisions(_project(args))
+    result = {"ok": True, "schema_version": "1.0", "decisions": rows}
+    human = "\n".join(
+        f"{str(row.get('stage', 'unknown')).upper()}  {row.get('decision', 'unknown')}  "
+        f"actor={row.get('actor_class', 'human')}  by={row.get('decided_by', 'unknown')}  "
+        f"{row.get('decided_at', '')}".rstrip()
+        for row in rows
+    )
+    _emit(result, machine=args.json, human=human or "no human checkpoint decisions recorded")
+    return 0
+
+
 def _checkpoint(args: argparse.Namespace) -> int:
     root = _project(args)
     if args.checkpoint_action == "create":
@@ -1576,26 +1654,7 @@ def _checkpoint(args: argparse.Namespace) -> int:
         _emit(result, machine=args.json, human=f"checkpoint {result['checkpoint']} recorded {result['files']} file(s)")
         return 0
     if args.checkpoint_action == "approve":
-        document = human_checkpoints.record_decision(
-            root, args.stage, args.role, args.decision, note=args.note, actor_class=args.actor_class
-        )
-        result = {
-            "ok": True,
-            "schema_version": "1.0",
-            "checkpoint": document["checkpoint"],
-            "decision": document["decision"],
-            "actor_class": document["actor_class"],
-            "artifact": document["artifact"],
-            "previous_decision_sha256": document["previous_decision_sha256"],
-            "manifest_rows": document["manifest_rows"],
-        }
-        chained = "chained to previous decision" if document["previous_decision_sha256"] else "first decision"
-        counted = "it does not clear the Gate" if document["actor_class"] == "agent" else "role is a declaration, not a verified identity"
-        _emit(result, machine=args.json, human=(
-            f"checkpoint {document['checkpoint']}: {document['decision']} recorded as {document['artifact']} "
-            f"({chained}, actor={document['actor_class']}); {counted}"
-        ))
-        return 0
+        return _record_human_decision(args, decision=args.decision)
     if args.checkpoint_action == "verify":
         ok, errors = checkpoints.verify_checkpoint(root, args.name)
         result = {"ok": ok, "schema_version": "1.0", "checkpoint": f"ckpt-{args.name}", "errors": errors}
@@ -1610,6 +1669,22 @@ def _checkpoint(args: argparse.Namespace) -> int:
 
 
 def _mode(args: argparse.Namespace) -> int:
+    if args.value is None:
+        if args.set_by is not None:
+            raise ValueError("--set-by requires a mode value (auto or accept-edits)")
+        document = operator_mode.get_operator_mode(_project(args))
+        history = document["operator_mode_history"]
+        lines = [f"operator mode: {document['operator_mode'] or 'unset'}"]
+        if history:
+            lines.append("history:")
+            for row in history:
+                lines.append(f"  - {row.get('mode')}  set_by={row.get('set_by')}  set_at={row.get('set_at')}")
+        else:
+            lines.append("history: none")
+        _emit({"ok": True, "schema_version": "1.0", **document}, machine=args.json, human="\n".join(lines))
+        return 0
+    if not args.set_by or not args.set_by.strip():
+        raise ValueError("--set-by is required when changing operator mode")
     document = operator_mode.set_operator_mode(_project(args), args.value, set_by=args.set_by)
     previous = f"was {document['previous_mode']}" if document["previous_mode"] else "first declaration"
     _emit(

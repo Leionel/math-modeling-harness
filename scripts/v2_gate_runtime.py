@@ -507,10 +507,13 @@ def _v2_checkpoint_required(state: Any, capabilities: Any, gate: str, errors: li
     if confirmed_checkpoints(rows, gate):
         errors.append(
             f"{gate.upper()} has only agent-recorded checkpoints; a human must confirm it with "
-            f"`harness checkpoint approve {gate} --role <role> --decision approve`"
+            f"`harness gate approve {gate.upper()} --role <role>`"
         )
         return
-    errors.append(f"{gate.upper()} requires a confirmed {gate.upper()} human checkpoint")
+    errors.append(
+        f"{gate.upper()} requires a confirmed {gate.upper()} human checkpoint; "
+        f"run `harness gate approve {gate.upper()} --role <role>`"
+    )
 
 
 def _v2_run_safety_checker(state: Any, capabilities: Any, evidence: dict[str, Any], errors: list[str]) -> None:

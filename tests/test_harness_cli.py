@@ -76,6 +76,64 @@ class HarnessCliTest(unittest.TestCase):
         self.assertEqual(anonymous.returncode, 2)
         self.assertNotIn("operator_mode", self.read("run_manifest.json")["control"])
 
+    def test_mode_inspects_unset_and_history_without_modifying_manifest(self) -> None:
+        self.init()
+        manifest_path = self.project / "run_manifest.json"
+        before_bytes = manifest_path.read_bytes()
+
+        unset_human = self.run_cli("mode", "--project", str(self.project))
+        self.assertEqual(unset_human.returncode, 0, unset_human.stdout + unset_human.stderr)
+        self.assertIn("unset", unset_human.stdout)
+        self.assertEqual(manifest_path.read_bytes(), before_bytes)
+
+        unset_json = self.run_cli("mode", "--project", str(self.project), "--json")
+        self.assertEqual(unset_json.returncode, 0, unset_json.stdout + unset_json.stderr)
+        unset_payload = json.loads(unset_json.stdout)
+        self.assertIsNone(unset_payload["operator_mode"])
+        self.assertEqual(unset_payload["operator_mode_history"], [])
+        self.assertEqual(manifest_path.read_bytes(), before_bytes)
+
+        dangling_owner = self.run_cli("mode", "--set-by", "shengxin", "--project", str(self.project))
+        self.assertEqual(dangling_owner.returncode, 2)
+        self.assertEqual(manifest_path.read_bytes(), before_bytes)
+
+        self.assertEqual(self.run_cli("mode", "auto", "--set-by", "shengxin", "--project", str(self.project)).returncode, 0)
+        self.assertEqual(self.run_cli("mode", "accept-edits", "--set-by", "lead", "--project", str(self.project)).returncode, 0)
+        after_writes_bytes = manifest_path.read_bytes()
+
+        inspect_human = self.run_cli("mode", "--project", str(self.project))
+        self.assertEqual(inspect_human.returncode, 0, inspect_human.stdout + inspect_human.stderr)
+        self.assertIn("operator mode: accept-edits", inspect_human.stdout)
+        self.assertIn("shengxin", inspect_human.stdout)
+        self.assertIn("lead", inspect_human.stdout)
+        self.assertEqual(manifest_path.read_bytes(), after_writes_bytes)
+
+        inspect_json = self.run_cli("mode", "--project", str(self.project), "--json")
+        self.assertEqual(inspect_json.returncode, 0, inspect_json.stdout + inspect_json.stderr)
+        payload = json.loads(inspect_json.stdout)
+        self.assertEqual(payload["operator_mode"], "accept-edits")
+        self.assertEqual(
+            [(row["mode"], row["set_by"]) for row in payload["operator_mode_history"]],
+            [("auto", "shengxin"), ("accept-edits", "lead")],
+        )
+        self.assertEqual(manifest_path.read_bytes(), after_writes_bytes)
+
+    def test_status_and_gate_errors_recommend_harness_gate_approve(self) -> None:
+        self.init()
+        status = self.run_cli("status", "--project", str(self.project), "--json")
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        diagnostics = json.loads(status.stdout)["readiness_diagnostics"]["human_decisions"]
+        self.assertTrue(diagnostics)
+        self.assertTrue(any("harness gate approve" in item["next_action"] for item in diagnostics))
+
+        agent = self.run_cli(
+            "gate", "approve", "W1", "--role", "orchestrator", "--actor", "agent", "--project", str(self.project), "--json"
+        )
+        self.assertEqual(agent.returncode, 0, agent.stdout + agent.stderr)
+        blocked = self.run_cli("check", "W1", "--project", str(self.project), "--json")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("harness gate approve W1 --role <role>", blocked.stdout)
+
     def test_init_emits_only_minimal_v2_state(self) -> None:
         self.init()
         names = sorted(path.name for path in self.project.glob("*.json"))

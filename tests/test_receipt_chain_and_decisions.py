@@ -204,8 +204,14 @@ class HumanCheckpointApproveTest(unittest.TestCase):
         self.assertEqual(manifest["human_checkpoints"], [])
         self.assertFalse((self.project / ".harness" / "human_decisions").exists())
 
+    def _gate(self, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(HARNESS), "gate", *args],
+            cwd=str(cwd), text=True, capture_output=True, encoding="utf-8", check=False,
+        )
+
     def test_approve_rejects_invalid_stage_and_non_v2_manifest(self) -> None:
-        bad_stage = self._approve("W1", "--role", "r", "--decision", "approve", cwd=self.project)
+        bad_stage = self._approve("bad/stage", "--role", "r", "--decision", "approve", cwd=self.project)
         self.assertEqual(bad_stage.returncode, 2)
 
         legacy = Path(self._temp.name) / "legacy"
@@ -215,6 +221,72 @@ class HumanCheckpointApproveTest(unittest.TestCase):
         )
         bad_manifest = self._approve("w1", "--role", "r", "--decision", "approve", cwd=legacy)
         self.assertEqual(bad_manifest.returncode, 2)
+
+    def test_gate_approve_reject_and_list_normalize_uppercase_stages(self) -> None:
+        empty_human = self._gate("list", cwd=self.project)
+        self.assertEqual(empty_human.returncode, 0, empty_human.stdout + empty_human.stderr)
+        self.assertIn("no human checkpoint decisions recorded", empty_human.stdout)
+        empty_json = self._gate("list", "--json", cwd=self.project)
+        self.assertEqual(empty_json.returncode, 0, empty_json.stdout + empty_json.stderr)
+        self.assertEqual(json.loads(empty_json.stdout)["decisions"], [])
+
+        approved = self._gate("approve", "M1", "--role", "lead", "--json", cwd=self.project)
+        self.assertEqual(approved.returncode, 0, approved.stdout + approved.stderr)
+        approved_payload = json.loads(approved.stdout)
+        self.assertEqual(approved_payload["checkpoint"], "m1")
+        self.assertEqual(approved_payload["decision"], "approve")
+
+        rejected = self._gate("reject", "W1", "--role", "lead", "--note", "needs revision", "--json", cwd=self.project)
+        self.assertEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
+        rejected_payload = json.loads(rejected.stdout)
+        self.assertEqual(rejected_payload["checkpoint"], "w1")
+        self.assertEqual(rejected_payload["decision"], "reject")
+
+        artifacts = sorted((self.project / ".harness" / "human_decisions").glob("*.json"))
+        self.assertEqual(len(artifacts), 2)
+        first_doc = json.loads(artifacts[0].read_text(encoding="utf-8"))
+        second_doc = json.loads(artifacts[1].read_text(encoding="utf-8"))
+        self.assertEqual(first_doc["checkpoint"], "m1")
+        self.assertEqual(first_doc["decision"], "approve")
+        self.assertEqual(second_doc["checkpoint"], "w1")
+        self.assertEqual(second_doc["decision"], "reject")
+        self.assertEqual(second_doc["previous_decision_sha256"], sha256_file(artifacts[0]))
+        for artifact in artifacts:
+            _, errors, _ = _validate_document(artifact, DECISION_SCHEMA)
+            self.assertEqual(errors, [])
+
+        manifest = json.loads((self.project / "run_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [(row["stage"], row["decision"]) for row in manifest["human_checkpoints"]],
+            [("m1", "pass"), ("w1", "reject")],
+        )
+
+        listed_human = self._gate("list", cwd=self.project)
+        self.assertEqual(listed_human.returncode, 0, listed_human.stdout + listed_human.stderr)
+        self.assertIn("M1", listed_human.stdout)
+        self.assertIn("W1", listed_human.stdout)
+        self.assertIn("lead", listed_human.stdout)
+
+        listed_json = self._gate("list", "--json", cwd=self.project)
+        self.assertEqual(listed_json.returncode, 0, listed_json.stdout + listed_json.stderr)
+        listed_payload = json.loads(listed_json.stdout)
+        self.assertEqual(
+            [(row["stage"], row["decision"], row["decided_by"]) for row in listed_payload["decisions"]],
+            [("m1", "pass", "lead"), ("w1", "reject", "lead")],
+        )
+
+    def test_checkpoint_approve_defaults_decision_and_normalizes_stage(self) -> None:
+        result = self._approve("W1", "--role", "lead", "--json", cwd=self.project)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["checkpoint"], "w1")
+        self.assertEqual(payload["decision"], "approve")
+
+        artifacts = sorted((self.project / ".harness" / "human_decisions").glob("*.json"))
+        self.assertEqual(len(artifacts), 1)
+        _, errors, _ = _validate_document(artifacts[0], DECISION_SCHEMA)
+        self.assertEqual(errors, [])
+        self.assertEqual(json.loads(artifacts[0].read_text(encoding="utf-8"))["checkpoint"], "w1")
 
     def test_approve_requires_manifest(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkpoint-approve-empty-") as temp:
