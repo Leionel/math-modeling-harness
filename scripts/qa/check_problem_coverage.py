@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,14 +17,14 @@ from _common import load_structured, rel_path, resolve_path, sha256_file  # noqa
 from qa.validate_contracts import _validate_document  # noqa: E402
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--problem-snapshot", required=True)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--paper-plan", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     snapshot_path = resolve_path(args.problem_snapshot, root).resolve()

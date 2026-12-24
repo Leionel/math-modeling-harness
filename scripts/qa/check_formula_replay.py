@@ -15,6 +15,7 @@ import json
 import math
 import operator
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable
 
@@ -254,7 +255,7 @@ def evaluate_formula_replay(
     return errors, warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--paper")
@@ -262,7 +263,7 @@ def main() -> int:
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--require-formula-replay", action="store_true")
     parser.add_argument("--skip-if-absent", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     model_path = resolve_path(args.model_contract, root).resolve()

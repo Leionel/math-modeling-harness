@@ -8,6 +8,7 @@ import json
 import math
 import sys
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -139,13 +140,13 @@ def evaluate_presentation_safety(
     return errors, warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--presentation-contract", required=True)
     parser.add_argument("--frozen-results", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     presentation_path = resolve_path(args.presentation_contract, root).resolve()

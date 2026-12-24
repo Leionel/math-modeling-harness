@@ -15,6 +15,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -267,7 +268,7 @@ def evaluate_scope_consistency(
     return errors, warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--paper")
@@ -283,7 +284,7 @@ def main() -> int:
         action="store_true",
         help="Treat an absent optional scope_contract as not_applicable.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     model_path = resolve_path(args.model_contract, root).resolve()
