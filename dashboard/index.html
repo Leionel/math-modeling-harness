@@ -17,6 +17,8 @@
         --green: #17734d;
         --red: #b73737;
         --amber: #91620c;
+        --amber-bg: #fffbeb;
+        --amber-border: #fde68a;
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
@@ -30,6 +32,8 @@
         --green: #6bd5a1;
         --red: #ff9393;
         --amber: #e7bf69;
+        --amber-bg: #312814;
+        --amber-border: #665022;
       }
       * {
         box-sizing: border-box;
@@ -58,6 +62,14 @@
       }
       button:hover {
         background: var(--soft);
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      button:disabled:hover {
+        background: var(--panel);
+        transform: none;
       }
       button:focus-visible,
       a:focus-visible,
@@ -182,8 +194,22 @@
         border-left: 1px solid var(--line);
         padding-left: 24px;
       }
-      .inspector h2 {
-        margin-bottom: 20px;
+      .inspector-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 14px;
+        margin-bottom: 18px;
+        border-bottom: 1px solid var(--line);
+      }
+      .inspector-head h2 {
+        margin: 0;
+      }
+      #close-inspector {
+        font-size: 12px;
+        padding: 4px 10px;
+        white-space: nowrap;
       }
       .inspector dt {
         color: var(--muted);
@@ -397,6 +423,23 @@
       #connection {
         color: var(--muted);
         font-size: 12px;
+      }
+      #connection[data-state="inspecting"] {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: 6px;
+        background: var(--amber-bg);
+        border: 1px solid var(--amber-border);
+        color: var(--amber);
+        font-weight: 500;
+      }
+      .preview-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
       }
       #content {
         overflow-wrap: anywhere;
@@ -712,6 +755,7 @@
           <main class="main">
             <div id="error" role="alert"></div>
             <div id="content"></div>
+            <div id="preview-region"></div>
             <div id="notice" role="status"></div>
           </main>
           <aside class="inspector" id="inspector" aria-label="Details"></aside>
@@ -746,7 +790,13 @@
         busy = false,
         lastFetch = null,
         transportError = "",
-        previewBlob = null;
+        previewBlob = null,
+        composing = false,
+        mountedView = null,
+        activePreview = null,
+        previewReqSeq = 0,
+        sourceReqSeq = 0;
+      const sourceCache = new Map();
       try {
         lang = localStorage.getItem("harness-console-lang") || "zh";
         theme = localStorage.getItem("harness-console-theme") || "light";
@@ -829,7 +879,85 @@
         evidence: ["代码与证据", "Code & evidence"],
         submission: ["提交材料", "Submission"],
       };
-      function chrome() {
+      function clearPreview() {
+        if (previewBlob) {
+          URL.revokeObjectURL(previewBlob);
+          previewBlob = null;
+        }
+        activePreview = null;
+      }
+      async function readErrorMessage(response) {
+        const fallback =
+          `HTTP ${response.status}` +
+          (response.statusText ? ` ${response.statusText}` : "");
+        let raw = "";
+        try {
+          raw = (await response.text()).trim();
+        } catch {
+          return fallback;
+        }
+        if (!raw) return fallback;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.error === "string" && parsed.error.trim())
+            return parsed.error.trim();
+          if (
+            parsed &&
+            typeof parsed.message === "string" &&
+            parsed.message.trim()
+          )
+            return parsed.message.trim();
+        } catch {}
+        return raw.length > 240 ? raw.slice(0, 240) + "…" : raw;
+      }
+      function selectionExists() {
+        if (!selection || !data) return false;
+        if (selection.kind === "issue")
+          return Boolean(data.blockers?.[selection.id]);
+        if (selection.kind === "source")
+          return Boolean(
+            (data.user_sources || []).some(
+              (s) => s.source_id === selection.id,
+            ),
+          );
+        if (selection.kind === "figure")
+          return Boolean(
+            (data.figures || []).some((f) => f.figure_id === selection.id),
+          );
+        if (selection.kind === "question")
+          return Boolean(
+            data.question_workbench?.questions?.some(
+              (q) => q.question_id === selection.id,
+            ),
+          );
+        if (selection.kind === "artifact")
+          return Boolean(
+            (data.artifacts || []).some((a) => a.artifact_id === selection.id),
+          );
+        if (selection.kind === "receipt")
+          return Boolean(data.receipts?.[selection.id]);
+        if (selection.kind === "review")
+          return Boolean(data.reviews?.[selection.id]);
+        return false;
+      }
+      function syncSelectionHighlight() {
+        document.querySelectorAll("#content [data-kind]").forEach((el) => {
+          const active =
+            selection?.kind === el.dataset.kind &&
+            String(selection.id) === String(el.dataset.id);
+          el.setAttribute("aria-pressed", String(active));
+        });
+      }
+      function clearSelection() {
+        if (!selection) return;
+        selection = null;
+        clearPreview();
+        syncSelectionHighlight();
+        renderChrome();
+        renderInspector();
+        renderPreview();
+      }
+      function renderChrome() {
         document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
         document.documentElement.dataset.theme =
           theme === "system"
@@ -844,32 +972,60 @@
           "只读工作台 · 决策由 Harness 记录",
           "Read-only · decisions recorded by Harness",
         );
-        $("nav").innerHTML = Object.keys(words)
-          .map(
-            (k) =>
-              `<button data-view="${k}" aria-current="${view === k ? "page" : "false"}">${esc(words[k][lang === "zh" ? 0 : 1])}</button>`,
-          )
-          .join("");
+        const navEl = $("nav");
+        const viewKeys = Object.keys(words);
+        if (navEl.children.length !== viewKeys.length) {
+          navEl.innerHTML = viewKeys
+            .map((k) => `<button data-view="${k}"></button>`)
+            .join("");
+        }
+        viewKeys.forEach((k, i) => {
+          const btn = navEl.children[i];
+          btn.setAttribute("aria-current", view === k ? "page" : "false");
+          btn.textContent = words[k][lang === "zh" ? 0 : 1];
+        });
         $("breadcrumb").textContent = words[view][lang === "zh" ? 0 : 1];
-        $("refresh").textContent = tr("刷新", "Refresh");
+        const refreshBtn = $("refresh");
+        refreshBtn.disabled = busy;
+        refreshBtn.textContent = busy
+          ? tr("刷新中…", "Refreshing…")
+          : tr("刷新", "Refresh");
         $("pause").textContent = paused
           ? tr("继续刷新", "Resume")
           : tr("暂停刷新", "Pause");
         $("theme").textContent = tr("主题：", "Theme: ") + theme;
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
-        $("connection").textContent = transportError
-          ? tr("连接失败，显示上次快照", "Connection failed; previous snapshot")
-          : paused
-            ? tr("已暂停", "Paused")
-            : lastFetch
-              ? tr("最近重算 ", "Recomputed ") +
-                new Date(lastFetch).toLocaleTimeString()
-              : tr("读取中…", "Loading…");
+        const conn = $("connection");
+        if (transportError) {
+          conn.dataset.state = "error";
+          conn.textContent = tr(
+            "连接失败，显示上次快照",
+            "Connection failed; previous snapshot",
+          );
+        } else if (paused) {
+          conn.dataset.state = "paused";
+          conn.textContent = tr("已暂停", "Paused");
+        } else if (selection) {
+          conn.dataset.state = "inspecting";
+          conn.textContent = tr(
+            "查看详情中 · 自动刷新已暂停",
+            "Inspecting · Auto-refresh paused",
+          );
+        } else if (lastFetch) {
+          conn.dataset.state = "live";
+          conn.textContent =
+            tr("最近重算 ", "Recomputed ") +
+            new Date(lastFetch).toLocaleTimeString();
+        } else {
+          conn.dataset.state = "loading";
+          conn.textContent = tr("读取中…", "Loading…");
+        }
         const projectPath = data?.project_root || "";
         $("project").textContent =
           projectPath.split(/[\\/]/).filter(Boolean).pop() || "";
         $("project").title = projectPath;
       }
+      const chrome = renderChrome;
       function head(title, sub) {
         return `<div class="page-head"><div class="eyebrow">${esc(data.run_id || "—")} · ${esc(word(data.gate_status))}</div><h1>${title}</h1><p class="muted" style="margin-top:10px">${sub}</p></div>`;
       }
@@ -881,27 +1037,118 @@
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
       }
-      function render() {
-        chrome();
-        $("error").innerHTML = transportError
+      function renderErrors() {
+        let html = transportError
           ? `<div class="error-banner">${esc(transportError)}</div>`
           : "";
+        if (data?.status_errors?.length)
+          html += `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`;
+        if (data?.source_errors?.length)
+          html += `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`;
+        if (data?.figure_errors?.length)
+          html += `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`;
+        $("error").innerHTML = html;
+      }
+      function renderArtifactList() {
+        if (!data || (view !== "results" && view !== "paper")) return;
+        const rowsHost = $("artifact-rows");
+        if (!rowsHost) return;
+        const arts = data.artifacts || [];
+        const visible = arts
+          .filter((a) =>
+            view === "paper"
+              ? ["paper", "figures"].includes(category(a))
+              : filter === "all" || category(a) === filter,
+          )
+          .filter((a) =>
+            [a.path, a.role, a.artifact_id]
+              .join(" ")
+              .toLowerCase()
+              .includes(query.toLowerCase()),
+          );
+        rowsHost.innerHTML = list(visible, (a) =>
+          row(
+            "artifact",
+            a.artifact_id,
+            a.role,
+            word(a.freshness) + " · " + a.lifecycle,
+            a.path,
+          ),
+        );
+        const resetBtn = $("filter-reset");
+        if (resetBtn) {
+          resetBtn.hidden = filter === "all";
+          resetBtn.textContent = tr("全部", "All");
+        }
+        const cardsHost = $("artifact-cards");
+        if (cardsHost && view === "results") {
+          cardsHost.innerHTML = `<div class="cards">${Object.keys(groups)
+            .map(
+              (k) =>
+                `<button class="card" data-filter="${k}" aria-pressed="${filter === k}"><span class="muted">${groups[k][lang === "zh" ? 0 : 1]}</span><strong>${arts.filter((a) => category(a) === k).length}</strong><span class="small muted">${tr("已登记", "registered")}</span></button>`,
+            )
+            .join("")}</div>`;
+        }
+      }
+      function renderArtifactView() {
+        if (mountedView !== view || !$("search")) {
+          $("content").innerHTML =
+            `<div id="artifact-head"></div>` +
+            `<div id="artifact-cards"></div>` +
+            `<div class="search"><input id="search" type="text"><button id="filter-reset" data-filter="all" hidden></button></div>` +
+            `<div id="artifact-rows"></div>` +
+            `<p id="artifact-note" class="muted small" style="margin-top:16px"></p>` +
+            `<div id="artifact-errors"></div>` +
+            `<div id="paper-sources"></div>`;
+          mountedView = view;
+        }
+        $("artifact-head").innerHTML = head(
+          words[view][lang === "zh" ? 0 : 1],
+          tr(
+            "已登记产物的新鲜度与冻结状态分别展示。文件存在不等于验收通过。",
+            "Freshness and lifecycle are separate. File existence is not acceptance.",
+          ),
+        );
+        if (view !== "results") $("artifact-cards").innerHTML = "";
+        const searchInput = $("search");
+        searchInput.setAttribute(
+          "aria-label",
+          tr("搜索产物", "Search artifacts"),
+        );
+        searchInput.placeholder = tr(
+          "搜索名称、角色或路径",
+          "Search name, role or path",
+        );
+        if (!composing && searchInput.value !== query) {
+          searchInput.value = query;
+        }
+        renderArtifactList();
+        $("artifact-note").textContent = tr(
+          "逐问成果需要显式题目—模型—验证—论文关联；缺少关联时保留未知，不按文件名推测。",
+          "Question-level outcomes require explicit problem–model–validation–paper links; missing links remain unknown.",
+        );
+        $("artifact-errors").innerHTML = data.artifact_errors?.length
+          ? `<div class="error-banner">${data.artifact_errors.map(esc).join("<br>")}</div>`
+          : "";
+        $("paper-sources").innerHTML =
+          view === "paper"
+            ? `<div class="section-head"><h2>${tr("实际论文源", "Actual paper sources")}</h2></div>` +
+              sourceRows(["paper_source"])
+            : "";
+      }
+      function renderMain() {
         if (!data) {
+          mountedView = null;
           $("content").innerHTML =
             `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
           return;
         }
-        if (data.status_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`;
-        if (data.source_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`;
-        if (data.figure_errors?.length)
-          $("error").innerHTML +=
-            `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`;
-        const arts = data.artifacts || [],
-          blocked = String(data.first_blocked_gate || "").toUpperCase();
+        const blocked = String(data.first_blocked_gate || "").toUpperCase();
+        if (view === "results" || view === "paper") {
+          renderArtifactView();
+          return;
+        }
+        mountedView = view;
         if (view === "overview") {
           $("content").innerHTML =
             head(
@@ -970,7 +1217,11 @@
               [...(data.timeline || [])].reverse(),
               (e) =>
                 `<div class="row"><b>${esc(e.label)}</b><p>${esc(e.at || "—")} · ${esc(e.detail)}</p></div>`,
-            );
+            ) +
+            `<div class="section-head"><h2>${tr("执行日志", "Execution logs")}</h2></div>` +
+            sourceRows(["log"]) +
+            `<div class="section-head"><h2>${tr("待审版本绑定", "Reviewed version bindings")}</h2></div>` +
+            sourceRows(["reviewed_version"]);
         } else if (view === "model") {
           const workbench = data.question_workbench || {};
           $("content").innerHTML =
@@ -1007,63 +1258,14 @@
               ),
             ) +
             `<div class="rows"><div class="row">${tr("项目根目录", "Project root")}<p><code>${esc(data.project_root)}</code></p></div><div class="row">${tr("当前阶段 / 模式", "Stage / mode")}<p>${esc(data.stage || "—")} / ${esc(data.operator_mode || "—")}</p></div><div class="row">${tr("状态退出码", "Status exit code")}<p>${esc(data.status_exit_code ?? "—")}</p></div>${(data.sources || []).map((s) => `<div class="row"><code>${esc(s)}</code></div>`).join("")}</div><details><summary>${tr("完整机器快照", "Full machine snapshot")}</summary><pre>${esc(JSON.stringify(data, null, 2))}</pre></details>`;
-        } else {
-          let visible = arts
-            .filter((a) =>
-              view === "paper"
-                ? ["paper", "figures"].includes(category(a))
-                : view === "model"
-                  ? /model|problem|data_contract|implementation/.test(a.role)
-                  : filter === "all" || category(a) === filter,
-            )
-            .filter((a) =>
-              [a.path, a.role, a.artifact_id]
-                .join(" ")
-                .toLowerCase()
-                .includes(query.toLowerCase()),
-            );
-          $("content").innerHTML =
-            head(
-              words[view][lang === "zh" ? 0 : 1],
-              tr(
-                "已登记产物的新鲜度与冻结状态分别展示。文件存在不等于验收通过。",
-                "Freshness and lifecycle are separate. File existence is not acceptance.",
-              ),
-            ) +
-            (view === "results"
-              ? `<div class="cards">${Object.keys(groups)
-                  .map(
-                    (k) =>
-                      `<button class="card" data-filter="${k}" aria-pressed="${filter === k}"><span class="muted">${groups[k][lang === "zh" ? 0 : 1]}</span><strong>${arts.filter((a) => category(a) === k).length}</strong><span class="small muted">${tr("已登记", "registered")}</span></button>`,
-                  )
-                  .join("")}</div>`
-              : "") +
-            `<div class="search"><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}</div>` +
-            list(visible, (a) =>
-              row(
-                "artifact",
-                a.artifact_id,
-                a.role,
-                word(a.freshness) + " · " + a.lifecycle,
-                a.path,
-              ),
-            ) +
-            `<p class="muted small" style="margin-top:16px">${tr("逐问成果需要显式题目—模型—验证—论文关联；缺少关联时保留未知，不按文件名推测。", "Question-level outcomes require explicit problem–model–validation–paper links; missing links remain unknown.")}</p>`;
-          if (data.artifact_errors?.length)
-            $("content").innerHTML +=
-              `<div class="error-banner">${data.artifact_errors.map(esc).join("<br>")}</div>`;
         }
-        if (view === "runs")
-          $("content").innerHTML +=
-            `<div class="section-head"><h2>${tr("执行日志", "Execution logs")}</h2></div>` +
-            sourceRows(["log"]) +
-            `<div class="section-head"><h2>${tr("待审版本绑定", "Reviewed version bindings")}</h2></div>` +
-            sourceRows(["reviewed_version"]);
-        if (view === "paper")
-          $("content").innerHTML +=
-            `<div class="section-head"><h2>${tr("实际论文源", "Actual paper sources")}</h2></div>` +
-            sourceRows(["paper_source"]);
-        inspect();
+      }
+      function render() {
+        renderChrome();
+        renderErrors();
+        renderMain();
+        renderInspector();
+        renderPreview();
       }
       function sourceRows(kinds) {
         return list(
@@ -1078,7 +1280,8 @@
             ),
         );
       }
-      function inspect() {
+      function effectiveSelection() {
+        if (!data) return null;
         let selected = selection;
         if (!selected && view === "outcomes") {
           const question = data.question_workbench?.questions?.find(
@@ -1089,6 +1292,31 @@
         }
         if (!selected && view !== "outcomes" && data.blockers?.length)
           selected = { kind: "issue", id: 0 };
+        return selected;
+      }
+      function renderSourceContent(output, cached) {
+        if (!output || !cached) return;
+        if (cached.error) {
+          output.textContent =
+            tr("读取失败：", "Read failed: ") + cached.error;
+          return;
+        }
+        output.innerHTML = `<p class="muted">${esc(cached.unavailable_reason || (cached.truncated ? tr("内容已截断", "Content truncated") : ""))}</p><pre>${esc(cached.text)}</pre>`;
+      }
+      function renderInspector() {
+        const inspectorEl = $("inspector");
+        if (!data) {
+          inspectorEl.innerHTML = "";
+          return;
+        }
+        const selected = effectiveSelection();
+        const selectionKey = selected
+          ? `${selected.kind}:${selected.id}`
+          : "none";
+        const openDetails =
+          inspectorEl.dataset.selectionKey === selectionKey
+            ? [...inspectorEl.querySelectorAll("details")].map((d) => d.open)
+            : [];
         let body =
             view === "outcomes"
               ? `<p class="muted">${tr("选择小问查看验证和写作边界；点击图卡查看大图与生图 prompt。", "Select a question for validation and writing boundaries, or a figure for preview and generation prompt.")}</p>`
@@ -1121,7 +1349,9 @@
             body = `<h2>${esc(q.task)}</h2><dl><dt>${tr("合同模型", "Declared models")}</dt><dd>${q.models.map((m) => `<b>${esc(m.name)}</b><p>${esc(m.algorithm)} · ${esc(m.rationale)}</p>`).join("")}</dd><dt>${tr("实际执行产物", "Executed outputs")}</dt><dd>${q.executed_outputs.map((o) => `<p><code>${esc(o.path)}</code><br>${esc(o.stage)} · ${esc(word(o.freshness))} · ${esc(o.receipt_id)}</p>`).join("") || tr("尚无明确关联的执行产物", "No explicitly linked outputs")}</dd><dt>${tr("验证义务", "Validation obligations")}</dt><dd>${q.validation_obligations.map((v) => `<p><b>${esc(v.obligation_id)} · ${esc(v.status)}</b><br>${esc(v.method)}${v.evidence ? `<br><code>${esc(v.evidence.path)}</code>` : ""}</p>`).join("")}</dd><dt>${tr("可用于论文的证据", "Writer evidence")}</dt><dd>${esc(word(q.writer_eligibility))}<p>${q.writer_limits.map((limit) => esc(word(limit))).join("<br>")}</p></dd><dt>${tr("实际正文位置", "Actual source locations")}</dt><dd>${q.paper_locations.map((l) => `<p>${esc(l.marker)} · ${esc(word(l.state))}<br>${l.matches.map((m) => `${esc(m.path)}:${m.line}`).join("<br>")}</p>`).join("") || tr("尚无已声明的定位符", "No declared locators")}</dd><dt>${tr("源码与 PDF 绑定", "Source/PDF binding")}</dt><dd>${esc(word(data.question_workbench.paper_binding?.status || "unverified"))}</dd></dl><details><summary>${tr("论证与来源原始投影", "Argument and source projection")}</summary><pre>${esc(JSON.stringify(q, null, 2))}</pre></details>`;
           }
         } else if (selected?.kind === "artifact") {
-          const a = data.artifacts.find((a) => a.artifact_id === selected.id);
+          const a = (data.artifacts || []).find(
+            (a) => a.artifact_id === selected.id,
+          );
           if (a) {
             title = tr("成果详情", "Artifact details");
             body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
@@ -1138,28 +1368,6 @@
                 })
                 .join("") || tr("没有已登记依赖", "No registered dependencies")
             }</dd></dl><div class="links"><a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a></div><p class="small muted">${tr("尚未生成的文件返回 404。", "Missing files return 404.")}</p><details><summary>${tr("机器记录", "Machine record")}</summary><pre>${esc(JSON.stringify(a, null, 2))}</pre></details>`;
-            const ext = String(a.path).toLowerCase();
-            if (/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
-              $("content").insertAdjacentHTML(
-                "beforeend",
-                `<section class="preview"><h2>${tr("文件预览", "File preview")}</h2><p class="small muted"><code>${esc(a.path)}</code></p><button id="open-preview">${tr("加载预览", "Load preview")}</button><div id="preview-body"></div></section>`,
-              );
-              $("open-preview").onclick = async () => {
-                try {
-                  const res = await fetch(artifactURL(a));
-                  if (!res.ok) throw Error((await res.json()).error);
-                  const blob = await res.blob();
-                  if (previewBlob) URL.revokeObjectURL(previewBlob);
-                  previewBlob = URL.createObjectURL(blob);
-                  $("preview-body").innerHTML = /\.pdf$/.test(ext)
-                    ? `<iframe title="PDF preview" src="${previewBlob}"></iframe>`
-                    : `<img alt="${esc(a.role)}" src="${previewBlob}">`;
-                } catch (e) {
-                  $("preview-body").textContent =
-                    tr("无法预览：", "Preview unavailable: ") + e.message;
-                }
-              };
-            }
           }
         } else if (selected) {
           const r =
@@ -1171,24 +1379,209 @@
             body = `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
           }
         }
-        $("inspector").innerHTML =
-          `<h2>${title}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
-        if ($("load-source"))
+        inspectorEl.dataset.selectionKey = selectionKey;
+        inspectorEl.innerHTML =
+          `<div class="inspector-head"><h2>${title}</h2>${selection ? `<button id="close-inspector" type="button" aria-label="${tr("关闭详情", "Close details")}">${tr("关闭详情", "Close")}</button>` : ""}</div>` +
+          `${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+        if (openDetails.length) {
+          inspectorEl.querySelectorAll("details").forEach((d, idx) => {
+            if (openDetails[idx]) d.open = true;
+          });
+        }
+        if (selected?.kind === "source" && $("source-content")) {
+          const cached = sourceCache.get(selected.id);
+          if (cached) renderSourceContent($("source-content"), cached);
+        }
+        if ($("load-source") && selected?.kind === "source") {
+          const targetId = selected.id;
           $("load-source").onclick = async () => {
+            const btn = $("load-source");
             const output = $("source-content");
+            if (!btn || btn.disabled) return;
+            const reqSeq = ++sourceReqSeq;
+            btn.disabled = true;
+            btn.textContent = tr("读取中…", "Loading…");
             try {
               const response = await fetch(
-                "/api/source?id=" + encodeURIComponent(selected.id),
+                "/api/source?id=" + encodeURIComponent(targetId),
               );
-              const result = await response.json();
-              if (!response.ok) throw Error(result.error);
-              output.innerHTML = `<p class="muted">${esc(result.unavailable_reason || (result.truncated ? tr("内容已截断", "Content truncated") : ""))}</p><pre>${esc(result.text)}</pre>`;
+              if (!response.ok) throw Error(await readErrorMessage(response));
+              const raw = await response.text();
+              let result;
+              try {
+                result = JSON.parse(raw);
+              } catch {
+                throw Error(
+                  tr(
+                    "服务器返回了无效的 JSON 响应",
+                    "Server returned an invalid JSON response",
+                  ),
+                );
+              }
+              if (result.error) throw Error(result.error);
+              const entry = {
+                text: result.text,
+                unavailable_reason: result.unavailable_reason,
+                truncated: result.truncated,
+              };
+              sourceCache.set(targetId, entry);
+              if (
+                reqSeq === sourceReqSeq &&
+                selection?.kind === "source" &&
+                selection.id === targetId &&
+                $("source-content")
+              ) {
+                renderSourceContent($("source-content"), entry);
+              }
             } catch (e) {
-              output.textContent =
-                tr("读取失败：", "Read failed: ") + e.message;
+              const entry = { error: e.message };
+              sourceCache.set(targetId, entry);
+              if (
+                reqSeq === sourceReqSeq &&
+                selection?.kind === "source" &&
+                selection.id === targetId &&
+                $("source-content")
+              ) {
+                renderSourceContent($("source-content"), entry);
+              }
+            } finally {
+              const currentBtn = $("load-source");
+              if (
+                currentBtn &&
+                selection?.kind === "source" &&
+                selection.id === targetId
+              ) {
+                currentBtn.disabled = false;
+                currentBtn.textContent = tr("读取内容", "Read content");
+              }
             }
           };
+        }
       }
+      function renderPreview() {
+        const region = $("preview-region");
+        if (!region) return;
+        if (!data) {
+          region.innerHTML = "";
+          delete region.dataset.previewId;
+          return;
+        }
+        const selected = effectiveSelection();
+        if (selected?.kind === "figure") {
+          const figure = inspectFigure(selected.id);
+          region.dataset.previewId = `figure:${selected.id}`;
+          region.innerHTML = figure.preview || "";
+          return;
+        }
+        if (selected?.kind === "artifact") {
+          const a = (data.artifacts || []).find(
+            (x) => x.artifact_id === selected.id,
+          );
+          const ext = String(a?.path || "").toLowerCase();
+          if (a && /\.(png|jpe?g|webp|pdf)$/.test(ext)) {
+            const previewKey = `artifact:${a.artifact_id}`;
+            if (region.dataset.previewId !== previewKey || !$("open-preview")) {
+              region.dataset.previewId = previewKey;
+              region.innerHTML = `<section class="preview"><div class="preview-head"><div><h2 id="preview-title"></h2><p class="small muted"><code id="preview-path"></code></p></div><button id="open-preview" type="button"></button></div><div id="preview-body"></div></section>`;
+            }
+            $("preview-title").textContent = tr("文件预览", "File preview");
+            $("preview-path").textContent = a.path;
+            const btn = $("open-preview");
+            if (!btn.disabled) {
+              btn.textContent = tr("加载预览", "Load preview");
+            }
+            const body = $("preview-body");
+            if (
+              activePreview &&
+              activePreview.id === a.artifact_id &&
+              activePreview.blobUrl
+            ) {
+              if (body.dataset.blobUrl !== activePreview.blobUrl) {
+                body.dataset.blobUrl = activePreview.blobUrl;
+                body.innerHTML = activePreview.isPdf
+                  ? `<iframe title="PDF preview" src="${activePreview.blobUrl}"></iframe>`
+                  : `<img alt="${esc(activePreview.role)}" src="${activePreview.blobUrl}">`;
+              }
+            } else if (
+              activePreview &&
+              activePreview.id === a.artifact_id &&
+              activePreview.error
+            ) {
+              delete body.dataset.blobUrl;
+              body.textContent =
+                tr("无法预览：", "Preview unavailable: ") +
+                activePreview.error;
+            }
+            btn.onclick = async () => {
+              if (btn.disabled) return;
+              const targetId = a.artifact_id;
+              const reqSeq = ++previewReqSeq;
+              btn.disabled = true;
+              btn.textContent = tr("加载预览中…", "Loading preview…");
+              try {
+                const res = await fetch(artifactURL(a));
+                if (!res.ok) throw Error(await readErrorMessage(res));
+                const blob = await res.blob();
+                if (
+                  reqSeq !== previewReqSeq ||
+                  selection?.kind !== "artifact" ||
+                  selection.id !== targetId
+                ) {
+                  return;
+                }
+                clearPreview();
+                previewBlob = URL.createObjectURL(blob);
+                activePreview = {
+                  id: targetId,
+                  isPdf: /\.pdf$/.test(ext),
+                  role: a.role,
+                  blobUrl: previewBlob,
+                };
+                const currentBody = $("preview-body");
+                if (currentBody) {
+                  currentBody.dataset.blobUrl = previewBlob;
+                  currentBody.innerHTML = activePreview.isPdf
+                    ? `<iframe title="PDF preview" src="${previewBlob}"></iframe>`
+                    : `<img alt="${esc(a.role)}" src="${previewBlob}">`;
+                }
+              } catch (e) {
+                if (
+                  reqSeq !== previewReqSeq ||
+                  selection?.kind !== "artifact" ||
+                  selection.id !== targetId
+                ) {
+                  return;
+                }
+                clearPreview();
+                activePreview = { id: targetId, error: e.message };
+                const currentBody = $("preview-body");
+                if (currentBody) {
+                  delete currentBody.dataset.blobUrl;
+                  currentBody.textContent =
+                    tr("无法预览：", "Preview unavailable: ") + e.message;
+                }
+              } finally {
+                const currentBtn = $("open-preview");
+                if (
+                  currentBtn &&
+                  selection?.kind === "artifact" &&
+                  selection.id === targetId
+                ) {
+                  currentBtn.disabled = false;
+                  currentBtn.textContent = tr("加载预览", "Load preview");
+                }
+              }
+            };
+            return;
+          }
+        }
+        region.innerHTML = "";
+        delete region.dataset.previewId;
+      }
+      const inspect = () => {
+        renderInspector();
+        renderPreview();
+      };
       function checkCommand() {
         const gate = String(data?.first_blocked_gate || "").toUpperCase(),
           root = String(data?.project_root || "").replace(/'/g, "''");
@@ -1197,6 +1590,10 @@
           : `harness status --project '${root}' --json`;
       }
       document.addEventListener("click", async (e) => {
+        if (e.target.closest("#close-inspector")) {
+          clearSelection();
+          return;
+        }
         const b = e.target.closest(
           "[data-view],[data-kind],[data-filter],[data-copy]",
         );
@@ -1247,49 +1644,99 @@
           selection = null;
           filter = "all";
           query = "";
-        } else if (b.dataset.filter) {
+          clearPreview();
+          render();
+          return;
+        }
+        if (b.dataset.filter) {
           filter = b.dataset.filter;
           selection = null;
-        } else selection = { kind: b.dataset.kind, id: b.dataset.id };
-        if (previewBlob) {
-          URL.revokeObjectURL(previewBlob);
-          previewBlob = null;
+          clearPreview();
+          renderChrome();
+          renderArtifactList();
+          renderInspector();
+          renderPreview();
+          return;
         }
-        render();
+        const nextKind = b.dataset.kind;
+        const nextId = b.dataset.id;
+        if (
+          selection?.kind !== nextKind ||
+          String(selection.id) !== String(nextId)
+        ) {
+          clearPreview();
+          selection = { kind: nextKind, id: nextId };
+        }
+        syncSelectionHighlight();
+        renderChrome();
+        renderInspector();
+        renderPreview();
+      });
+      document.addEventListener("compositionstart", (e) => {
+        if (e.target.id === "search") composing = true;
+      });
+      document.addEventListener("compositionend", (e) => {
+        if (e.target.id === "search") {
+          composing = false;
+          query = e.target.value;
+          renderArtifactList();
+        }
       });
       document.addEventListener("input", (e) => {
         if (e.target.id === "search") {
+          if (composing || e.isComposing) return;
           query = e.target.value;
-          const start = e.target.selectionStart;
-          render();
-          $("search").focus();
-          $("search").setSelectionRange(start, start);
+          renderArtifactList();
         }
       });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && selection && !composing) {
+          clearSelection();
+        }
+      });
+      window.addEventListener("beforeunload", clearPreview);
       async function refresh() {
         if (busy) return;
         busy = true;
+        renderChrome();
         try {
           const response = await fetch("/api/snapshot");
-          const value = await response.json();
-          if (!response.ok || value.error)
-            throw Error(value.error || response.status);
+          if (!response.ok) throw Error(await readErrorMessage(response));
+          const raw = await response.text();
+          let value;
+          try {
+            value = JSON.parse(raw);
+          } catch {
+            throw Error(
+              tr(
+                "服务器返回了无效的 JSON 响应",
+                "Server returned an invalid JSON response",
+              ),
+            );
+          }
+          if (value.error) throw Error(value.error);
           data = value;
           lastFetch = Date.now();
           transportError = "";
+          if (selection && !selectionExists()) {
+            selection = null;
+            clearPreview();
+          }
           render();
         } catch (e) {
           transportError =
             tr("快照请求失败：", "Snapshot request failed: ") + e.message;
-          render();
+          renderChrome();
+          renderErrors();
         } finally {
           busy = false;
+          renderChrome();
         }
       }
       $("refresh").onclick = refresh;
       $("pause").onclick = () => {
         paused = !paused;
-        chrome();
+        renderChrome();
       };
       $("lang").onclick = () => {
         lang = lang === "zh" ? "en" : "zh";
@@ -1304,12 +1751,12 @@
         try {
           localStorage.setItem("harness-console-theme", theme);
         } catch {}
-        render();
+        renderChrome();
       };
       matchMedia("(prefers-color-scheme:dark)").addEventListener(
         "change",
         () => {
-          if (theme === "system") chrome();
+          if (theme === "system") renderChrome();
         },
       );
       render();

@@ -153,12 +153,10 @@ function inspectFigure(id) {
     body += `<section class="prompt-panel"><h2>${tr("生图 prompt", "Generation prompt")}</h2><p class="small">${esc(figureWord(f.prompt_state))}<br><code>${esc(f.prompt_source)}</code></p><pre>${esc(f.prompt)}</pre><button class="primary" data-atlas-copy="prompt">${tr("复制完整 prompt", "Copy full prompt")}</button></section><p class="small muted">${tr("先核对比赛 AI 规则。在可用生图工具中粘贴 prompt，生成图片仍需科学、视觉和最终尺寸复核。", "Confirm competition AI rules. Paste into an available tool; scientific, visual and final-size review remain required.")}</p><details><summary>${tr("生成与收回流程", "Generation & collection")}</summary><p class="small">${tr("仅在规则明确允许且工具可用时，先运行请求命令。生成 PNG 后保存到下列路径，再收回、登记 AI 使用并评审。复制不会执行。", "Only if allowed and a tool is available, record the request. Save the PNG at the path below, collect, disclose AI use and review. Copying does not execute.")}</p><pre>${esc(f.request_command.powershell)}</pre><button data-atlas-copy="request">${tr("复制请求命令", "Copy request command")}</button><button data-atlas-copy="request-posix">${tr("复制 bash 请求命令", "Copy bash request")}</button><pre>${esc(f.collect_command.powershell)}</pre><button data-atlas-copy="collect">${tr("复制收回命令", "Copy collection command")}</button></details>`;
   else
     body += `<p class="outcome-note small">${f.kind === "data" ? tr("结果图必须由数据与绘图脚本生成。", "Plot data figures from evidence and code.") : f.kind === "concept" ? tr("结构图保留可编辑源；需要生图替代时，应在图约中明确声明。", "Keep editable concept sources; declare any illustration alternative.") : tr("先完整填写图约并声明图类型，才能提供生图 prompt。", "Fill the brief and declare its route for a generation prompt.")}</p>${f.prompt_error ? `<details><summary>${tr("图约缺项", "Brief diagnostics")}</summary><pre>${esc(f.prompt_error)}</pre></details>` : ""}`;
+  let preview = "";
   if (f.previews.some((p) => p.exists && p.inline))
-    $("content").insertAdjacentHTML(
-      "beforeend",
-      `<section class="gallery-large"><h2>${esc(f.figure_id)} · ${tr("大图预览", "Full preview")}</h2>${f.previews.map((p, i) => (p.exists && p.inline ? `<p class="small muted"><code>${esc(p.path)}</code> · ${esc(word(p.freshness))}</p>${p.raster ? `<img src="${figureURL(f, i)}" alt="${esc(f.message || f.figure_id)}">` : `<iframe src="${figureURL(f, i)}" title="${esc(f.figure_id)} PDF"></iframe>`}` : "")).join("")}</section>`,
-    );
-  return { title: f.figure_id, body };
+    preview = `<section class="gallery-large"><h2>${esc(f.figure_id)} · ${tr("大图预览", "Full preview")}</h2>${f.previews.map((p, i) => (p.exists && p.inline ? `<p class="small muted"><code>${esc(p.path)}</code> · ${esc(word(p.freshness))}</p>${p.raster ? `<img src="${figureURL(f, i)}" alt="${esc(f.message || f.figure_id)}">` : `<iframe src="${figureURL(f, i)}" title="${esc(f.figure_id)} PDF"></iframe>`}` : "")).join("")}</section>`;
+  return { title: f.figure_id, body, preview };
 }
 document.addEventListener("click", async (e) => {
   const button = e.target.closest(
@@ -191,5 +189,6 @@ document.addEventListener("click", async (e) => {
   if (button.dataset.question) questionFilter = button.dataset.question;
   if (button.dataset.outcomeTab) outcomeTab = button.dataset.outcomeTab;
   selection = null;
+  clearPreview();
   render();
 });
