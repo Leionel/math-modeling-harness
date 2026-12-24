@@ -22,8 +22,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import checkpoints  # noqa: E402
 import runtime  # noqa: E402
-from _common import load_structured, rel_path, sha256_file  # noqa: E402
-from project_layout import resolve_manifest_path  # noqa: E402
+from _common import load_structured, rel_path, require_within, sha256_file  # noqa: E402
+from project_layout import StateLayoutError, resolve_control_path, resolve_manifest_path  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
 LEAF_DIFF_CAP = 40
@@ -292,13 +292,337 @@ def human_summary(document: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_RECEIPT_COMPARE_FIELDS = (
+    "stage",
+    "argv",
+    "exit_code",
+    "started_at",
+    "finished_at",
+    "duration_s",
+    "seed",
+    "cwd",
+    "command_id",
+    "run_id",
+    "selected",
+    "stdout_sha256",
+    "stderr_sha256",
+)
+
+
+def _index_receipts(root: Path) -> tuple[dict[str, dict[str, Any]], set[str], list[str]]:
+    errors: list[str] = []
+    try:
+        index_path = resolve_control_path(root, "run_index.json")
+    except StateLayoutError as exc:
+        return {}, set(), [str(exc)]
+    if not index_path.is_file():
+        return {}, set(), [f"run_index.json does not exist under {root}"]
+    try:
+        index = load_structured(index_path)
+    except (OSError, ValueError, TypeError) as exc:
+        return {}, set(), [f"cannot read run_index.json: {exc}"]
+    if not isinstance(index, Mapping):
+        return {}, set(), ["run_index.json must be an object"]
+    selection = index.get("selection") if isinstance(index.get("selection"), Mapping) else {}
+    selected_ids = {str(item) for item in (selection.get("selected_receipt_ids") or [])}
+    entries: dict[str, dict[str, Any]] = {}
+    for entry in index.get("receipts", []) if isinstance(index.get("receipts"), list) else []:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("receipt_id"), str):
+            continue
+        entries[str(entry["receipt_id"])] = dict(entry)
+    return entries, selected_ids, errors
+
+
+def _load_one_receipt(
+    root: Path,
+    receipt_id: str,
+    entries: Mapping[str, Mapping[str, Any]],
+    selected_ids: set[str],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
+    entry = entries.get(receipt_id)
+    if entry is None:
+        return None, None, f"receipt not found in run_index.json: {receipt_id}"
+    raw_path = entry.get("receipt_path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return None, None, f"receipt {receipt_id} has no receipt_path in run_index.json"
+    try:
+        receipt_path = require_within((root / raw_path).resolve(), root, label=f"receipt {receipt_id}")
+    except ValueError as exc:
+        return None, None, str(exc)
+    if not receipt_path.is_file():
+        return None, None, f"receipt file does not exist: {raw_path}"
+    try:
+        document = load_structured(receipt_path)
+    except (OSError, ValueError, TypeError) as exc:
+        return None, None, f"cannot read receipt {receipt_id}: {exc}"
+    if not isinstance(document, Mapping):
+        return None, None, f"receipt {receipt_id} must be a JSON object"
+    raw = dict(document)
+    summary = {
+        "receipt_id": receipt_id,
+        "path": rel_path(receipt_path, root),
+        "stage": raw.get("stage") or entry.get("stage"),
+        "command_id": raw.get("command_id"),
+        "run_id": raw.get("run_id"),
+        "argv": raw.get("argv") or [],
+        "cwd": raw.get("cwd"),
+        "exit_code": raw.get("exit_code"),
+        "started_at": raw.get("started_at"),
+        "finished_at": raw.get("finished_at"),
+        "duration_s": raw.get("duration_s"),
+        "seed": raw.get("seed"),
+        "selected": receipt_id in selected_ids,
+        "stdout_path": raw.get("stdout_path"),
+        "stderr_path": raw.get("stderr_path"),
+        "stdout_sha256": raw.get("stdout_sha256"),
+        "stderr_sha256": raw.get("stderr_sha256"),
+        "input_refs": [dict(row) for row in (raw.get("input_refs") or []) if isinstance(row, Mapping)],
+        "output_refs": [dict(row) for row in (raw.get("output_refs") or []) if isinstance(row, Mapping)],
+    }
+    return summary, raw, None
+
+
+def _diff_artifact_refs(
+    refs_a: list[Mapping[str, Any]],
+    refs_b: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    def _keyed(refs: list[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for ref in refs:
+            key = str(ref.get("artifact_id") or ref.get("path") or "")
+            if key:
+                result[key] = {
+                    "key": key,
+                    "artifact_id": ref.get("artifact_id"),
+                    "path": ref.get("path"),
+                    "sha256": ref.get("sha256"),
+                }
+        return result
+
+    map_a = _keyed(refs_a)
+    map_b = _keyed(refs_b)
+    added = [map_b[key] for key in sorted(set(map_b) - set(map_a))]
+    removed = [map_a[key] for key in sorted(set(map_a) - set(map_b))]
+    changed: list[dict[str, Any]] = []
+    unchanged: list[dict[str, Any]] = []
+    for key in sorted(set(map_a) & set(map_b)):
+        item_a = map_a[key]
+        item_b = map_b[key]
+        if item_a.get("sha256") != item_b.get("sha256") or item_a.get("path") != item_b.get("path"):
+            changed.append(
+                {
+                    "key": key,
+                    "artifact_id": item_a.get("artifact_id") or item_b.get("artifact_id"),
+                    "path_a": item_a.get("path"),
+                    "path_b": item_b.get("path"),
+                    "sha256_a": item_a.get("sha256"),
+                    "sha256_b": item_b.get("sha256"),
+                }
+            )
+        else:
+            unchanged.append(item_a)
+    return {
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unchanged": unchanged,
+    }
+
+
+def diff_receipts(project_root: Path | str, receipt_id_a: str, receipt_id_b: str) -> dict[str, Any]:
+    """Compare two execution receipts inside one project root as factual deltas."""
+
+    root = Path(project_root).resolve()
+    entries, selected_ids, errors = _index_receipts(root)
+    summary_a, raw_a, err_a = _load_one_receipt(root, receipt_id_a, entries, selected_ids) if not errors else (None, None, None)
+    summary_b, raw_b, err_b = _load_one_receipt(root, receipt_id_b, entries, selected_ids) if not errors else (None, None, None)
+    if err_a:
+        errors.append(err_a)
+    if err_b:
+        errors.append(err_b)
+
+    fields: dict[str, dict[str, Any]] = {}
+    inputs: dict[str, Any] = {"added": [], "removed": [], "changed": [], "unchanged": []}
+    outputs: dict[str, Any] = {"added": [], "removed": [], "changed": [], "unchanged": []}
+    leaf_added: list[str] = []
+    leaf_removed: list[str] = []
+    leaf_changed: list[dict[str, Any]] = []
+
+    if summary_a is not None and summary_b is not None and raw_a is not None and raw_b is not None:
+        for field in _RECEIPT_COMPARE_FIELDS:
+            val_a = summary_a.get(field)
+            val_b = summary_b.get(field)
+            fields[field] = {"a": val_a, "b": val_b, "changed": val_a != val_b}
+        inputs = _diff_artifact_refs(summary_a["input_refs"], summary_b["input_refs"])
+        outputs = _diff_artifact_refs(summary_a["output_refs"], summary_b["output_refs"])
+        _leaf_diff(raw_a, raw_b, "$", leaf_added, leaf_removed, leaf_changed)
+
+    return {
+        "schema_version": "1.0",
+        "kind": "receipt_diff",
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ok": not errors,
+        "errors": errors,
+        "project_root": str(root),
+        "a": summary_a or {"receipt_id": receipt_id_a, "missing": True},
+        "b": summary_b or {"receipt_id": receipt_id_b, "missing": True},
+        "fields": fields,
+        "inputs": inputs,
+        "outputs": outputs,
+        "leaf_diff": {
+            "added": leaf_added[:LEAF_DIFF_CAP],
+            "removed": leaf_removed[:LEAF_DIFF_CAP],
+            "changed": leaf_changed[:LEAF_DIFF_CAP],
+            "truncated": any(len(items) > LEAF_DIFF_CAP for items in (leaf_added, leaf_removed, leaf_changed)),
+        },
+    }
+
+
+def _short_hash(value: Any) -> str:
+    if isinstance(value, str) and len(value) > 12:
+        return value[:12]
+    return "—" if value is None else str(value)
+
+
+def _fmt_val(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, list):
+        return " ".join(str(item) for item in value)
+    return str(value)
+
+
+def format_receipt_diff_text(document: Mapping[str, Any]) -> str:
+    """Render a receipt diff as human-readable plain text."""
+
+    id_a = document.get("a", {}).get("receipt_id")
+    id_b = document.get("b", {}).get("receipt_id")
+    lines = [f"Receipt diff: {id_a} vs {id_b}"]
+    if not document.get("ok"):
+        for err in document.get("errors") or []:
+            lines.append(f"Error: {err}")
+        return "\n".join(lines)
+
+    lines.append("Fields:")
+    for name, entry in (document.get("fields") or {}).items():
+        marker = "*" if entry.get("changed") else " "
+        val_a = _short_hash(entry.get("a")) if name.endswith("sha256") else _fmt_val(entry.get("a"))
+        val_b = _short_hash(entry.get("b")) if name.endswith("sha256") else _fmt_val(entry.get("b"))
+        lines.append(f" {marker} {name}: {val_a} -> {val_b}")
+
+    for label, section in (("Inputs", document.get("inputs") or {}), ("Outputs", document.get("outputs") or {})):
+        lines.append(f"{label}:")
+        has_rows = False
+        for row in section.get("changed") or []:
+            has_rows = True
+            lines.append(f" * {row['key']}: {_short_hash(row.get('sha256_a'))} -> {_short_hash(row.get('sha256_b'))}")
+        for row in section.get("added") or []:
+            has_rows = True
+            lines.append(f" + {row['key']}: {_short_hash(row.get('sha256'))} (added in B)")
+        for row in section.get("removed") or []:
+            has_rows = True
+            lines.append(f" - {row['key']}: {_short_hash(row.get('sha256'))} (removed in B)")
+        for row in section.get("unchanged") or []:
+            has_rows = True
+            lines.append(f"   {row['key']}: {_short_hash(row.get('sha256'))} (unchanged)")
+        if not has_rows:
+            lines.append("   (none)")
+
+    leaf = document.get("leaf_diff") or {}
+    lines.append(
+        f"Leaf differences: changed={len(leaf.get('changed') or [])} "
+        f"added={len(leaf.get('added') or [])} removed={len(leaf.get('removed') or [])}"
+    )
+    for row in (leaf.get("changed") or [])[:15]:
+        lines.append(f"  {row['path']}: {row['a']!r} -> {row['b']!r}")
+    return "\n".join(lines)
+
+
+def format_receipt_diff_markdown(document: Mapping[str, Any]) -> str:
+    """Render a receipt diff as Markdown tables matching DVC exp diff --md workflows."""
+
+    id_a = document.get("a", {}).get("receipt_id")
+    id_b = document.get("b", {}).get("receipt_id")
+    lines = [f"# Receipt Diff: `{id_a}` vs `{id_b}`", ""]
+    if not document.get("ok"):
+        for err in document.get("errors") or []:
+            lines.append(f"- **Error**: {err}")
+        return "\n".join(lines)
+
+    def _md_cell(value: str) -> str:
+        return value.replace("|", "\\|").replace("\n", " ")
+
+    lines.extend([
+        "## Execution Metadata",
+        "",
+        f"| Field | `{id_a}` | `{id_b}` | Changed |",
+        "| --- | --- | --- | --- |",
+    ])
+    for name, entry in (document.get("fields") or {}).items():
+        val_a = _short_hash(entry.get("a")) if name.endswith("sha256") else _fmt_val(entry.get("a"))
+        val_b = _short_hash(entry.get("b")) if name.endswith("sha256") else _fmt_val(entry.get("b"))
+        changed = "yes" if entry.get("changed") else "no"
+        lines.append(f"| `{name}` | `{_md_cell(val_a)}` | `{_md_cell(val_b)}` | {changed} |")
+
+    for heading, section in (
+        ("## Output Artifact Digests", document.get("outputs") or {}),
+        ("## Input Artifact Digests", document.get("inputs") or {}),
+    ):
+        lines.extend(["", heading, ""])
+        rows: list[tuple[str, str, str, str]] = []
+        for row in section.get("changed") or []:
+            rows.append((row["key"], _short_hash(row.get("sha256_a")), _short_hash(row.get("sha256_b")), "changed"))
+        for row in section.get("added") or []:
+            rows.append((row["key"], "—", _short_hash(row.get("sha256")), "added"))
+        for row in section.get("removed") or []:
+            rows.append((row["key"], _short_hash(row.get("sha256")), "—", "removed"))
+        for row in section.get("unchanged") or []:
+            rows.append((row["key"], _short_hash(row.get("sha256")), _short_hash(row.get("sha256")), "unchanged"))
+        if rows:
+            lines.extend([f"| Artifact | `{id_a}` | `{id_b}` | Status |", "| --- | --- | --- | --- |"])
+            for key, dig_a, dig_b, status in rows:
+                lines.append(f"| `{_md_cell(key)}` | `{_md_cell(dig_a)}` | `{_md_cell(dig_b)}` | {status} |")
+        else:
+            lines.append("_None recorded._")
+
+    leaf = document.get("leaf_diff") or {}
+    lines.extend(["", "## Structured Leaf Differences", ""])
+    if leaf.get("changed") or leaf.get("added") or leaf.get("removed"):
+        for row in leaf.get("changed") or []:
+            lines.append(f"- `{row['path']}`: `{row['a']!r}` -> `{row['b']!r}`")
+        for path in leaf.get("added") or []:
+            lines.append(f"- `{path}`: added in `{id_b}`")
+        for path in leaf.get("removed") or []:
+            lines.append(f"- `{path}`: removed in `{id_b}`")
+    else:
+        lines.append("_No leaf differences._")
+
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_a")
-    parser.add_argument("run_b")
+    parser.add_argument("run_a", nargs="?")
+    parser.add_argument("run_b", nargs="?")
+    parser.add_argument("--project", default=".", help="project root when comparing two receipts")
+    parser.add_argument("--receipts", nargs=2, metavar=("RECEIPT_A", "RECEIPT_B"), help="compare two execution receipts in one project")
     parser.add_argument("--compare", action="store_true", help="also verify each side's checkpoints")
+    parser.add_argument("--md", action="store_true", help="format output as Markdown")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.receipts:
+        if args.run_a or args.run_b:
+            parser.error("--receipts cannot be combined with positional run_a/run_b directories")
+        document = diff_receipts(args.project, args.receipts[0], args.receipts[1])
+        if args.json:
+            print(json.dumps(document, ensure_ascii=False))
+        elif args.md:
+            print(format_receipt_diff_markdown(document))
+        else:
+            print(format_receipt_diff_text(document))
+        return 0 if document["ok"] else 1
+    if not args.run_a or not args.run_b:
+        parser.error("provide run_a and run_b, or --receipts RECEIPT_A RECEIPT_B")
     if args.compare:
         document, code = compare_runs(args.run_a, args.run_b)
     else:

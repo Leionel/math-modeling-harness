@@ -23,6 +23,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from _common import child_env, exclusive_path_lock, load_structured, rel_path, resolve_ai_usage_state, resolve_path, sha256_file, write_json_atomic  # noqa: E402
+import artifact_dag_export  # noqa: E402
 import bench_run  # noqa: E402
 import capability_composition  # noqa: E402
 import checkpoints  # noqa: E402
@@ -1177,11 +1178,29 @@ def build_parser() -> argparse.ArgumentParser:
     fork.add_argument("--force", action="store_true")
     fork.set_defaults(handler=_fork)
 
-    diff = sub.add_parser("diff", help="diff two run roots as facts, never as a verdict")
+    diff = sub.add_parser("diff", help="diff two run roots or two receipts in one project as facts, never as a verdict")
     _add_common(diff)
-    diff.add_argument("run_a")
-    diff.add_argument("run_b")
+    diff.add_argument("run_a", nargs="?")
+    diff.add_argument("run_b", nargs="?")
+    diff.add_argument(
+        "--receipts",
+        nargs=2,
+        metavar=("RECEIPT_A", "RECEIPT_B"),
+        help="compare two execution receipts inside --project instead of two forked project roots",
+    )
+    diff.add_argument("--md", action="store_true", help="format receipt diff as Markdown")
     diff.set_defaults(handler=_diff)
+
+    dag = sub.add_parser("dag", help="export the canonical artifact DAG as ASCII, Mermaid, Markdown, DOT, or JSON")
+    _add_common(dag, machine=False)
+    dag.add_argument("--dag", dest="dag_path", help="artifact DAG path; defaults to the active control layout")
+    dag.add_argument("--target", help="focus on one artifact_id or path and its upstream/downstream lineage")
+    dag_fmt = dag.add_mutually_exclusive_group()
+    dag_fmt.add_argument("--mermaid", action="store_true", help="export as a Mermaid flowchart")
+    dag_fmt.add_argument("--md", action="store_true", help="export as Markdown with a fenced Mermaid block")
+    dag_fmt.add_argument("--dot", action="store_true", help="export as Graphviz DOT")
+    dag_fmt.add_argument("--json", action="store_true", help="export as structured JSON")
+    dag.set_defaults(handler=_dag)
 
     compare = sub.add_parser("compare", help="diff two run roots and verify each side's checkpoints")
     _add_common(compare)
@@ -1640,9 +1659,41 @@ def _fork(args: argparse.Namespace) -> int:
 
 
 def _diff(args: argparse.Namespace) -> int:
+    if args.receipts:
+        if args.run_a or args.run_b:
+            raise ValueError("--receipts cannot be combined with positional run_a/run_b directories")
+        document = run_diff.diff_receipts(_project(args), args.receipts[0], args.receipts[1])
+        human = (
+            run_diff.format_receipt_diff_markdown(document)
+            if args.md
+            else run_diff.format_receipt_diff_text(document)
+        )
+        _emit(document, machine=args.json, human=human)
+        return 0 if document["ok"] else 1
+    if not args.run_a or not args.run_b:
+        raise ValueError("provide run_a and run_b, or --receipts RECEIPT_A RECEIPT_B")
     document = run_diff.diff_runs(args.run_a, args.run_b)
     _emit(document, machine=args.json, human=run_diff.human_summary(document))
     return 0 if document["ok"] else 1
+
+
+def _dag(args: argparse.Namespace) -> int:
+    graph = artifact_dag_export.export_artifact_dag(
+        _project(args),
+        dag=args.dag_path,
+        target=args.target,
+    )
+    if args.json:
+        _emit(graph, machine=True)
+    elif args.mermaid:
+        print(artifact_dag_export.render_mermaid(graph))
+    elif args.md:
+        print(artifact_dag_export.render_markdown(graph))
+    elif args.dot:
+        print(artifact_dag_export.render_dot(graph))
+    else:
+        print(artifact_dag_export.render_ascii(graph))
+    return 0 if graph["ok"] else 1
 
 
 def _compare(args: argparse.Namespace) -> int:
