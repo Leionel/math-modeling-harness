@@ -24,15 +24,32 @@ PREVIEW_TYPES = {
 
 
 def figure_catalog(
-    root: Path, artifacts: list[dict[str, Any]] | None = None
+    root: Path,
+    artifacts: list[dict[str, Any]] | None = None,
+    *,
+    manifest: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     root = root.resolve()
-    state = load_runtime_state(
-        resolve_manifest_path(root), project_root=root, allow_legacy=False
-    )
-    plan_path = state.root_path("paper_plan")
+    if manifest is None:
+        state = load_runtime_state(
+            resolve_manifest_path(root), project_root=root, allow_legacy=False
+        )
+        run_id = state.run_id
+        plan_path = state.root_path("paper_plan")
+    else:
+        if manifest.get("schema_version") != "2.0":
+            raise ValueError("v1 run_manifest is only accepted by the WP1 adapter")
+        run_id = str(manifest.get("run_id", ""))
+        roots = manifest.get("roots") if isinstance(manifest.get("roots"), dict) else {}
+        plan_ref = roots.get("paper_plan")
+        raw_plan = plan_ref.get("path") if isinstance(plan_ref, dict) else plan_ref
+        plan_path = (
+            project_file(root, raw_plan)
+            if isinstance(raw_plan, str) and raw_plan.strip()
+            else None
+        )
     plan = read_object(root, str(plan_path)) if plan_path else {}
-    if plan and plan.get("run_id") != state.run_id:
+    if plan and plan.get("run_id") != run_id:
         raise ValueError("paper plan belongs to a different run")
     declared = {row["figure_id"]: row for row in plan.get("figures", [])}
     # A brief alone declares no question or route. Keep it in the unlinked group.

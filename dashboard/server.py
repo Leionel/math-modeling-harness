@@ -53,21 +53,68 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _receipts(root: Path) -> list[dict[str, Any]]:
-    index_path = resolve_control_path(root, "run_index.json")
-    index = _read_json(index_path)
+def _snapshot_context(root: Path) -> dict[str, Any]:
+    """Read control files, receipts, and reviews once for a single snapshot request."""
+    resolved_root = root.resolve()
+    manifest = _read_json(resolve_control_path(root, "run_manifest.json"))
+    run_index = _read_json(resolve_control_path(root, "run_index.json"))
+    receipts: dict[str, dict[str, Any]] = {}
+    raw_entries = run_index.get("receipts", [])
+    if isinstance(raw_entries, list):
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_path = entry.get("receipt_path")
+            if not isinstance(raw_path, str) or not raw_path or raw_path in receipts:
+                continue
+            receipt_path = (root / raw_path).resolve()
+            if not mcp_server.is_within(receipt_path, resolved_root):
+                continue
+            receipts[raw_path] = _read_json(receipt_path)
+    reviews: list[tuple[Path, dict[str, Any]]] = []
+    for path in sorted((root / "reports" / "review").glob("*.json")):
+        if not mcp_server.is_within(path.resolve(), resolved_root):
+            continue
+        reviews.append((path, _read_json(path)))
+    return {
+        "manifest": manifest,
+        "run_index": run_index,
+        "receipts": receipts,
+        "reviews": reviews,
+    }
+
+
+def _receipts(
+    root: Path,
+    *,
+    run_index: dict[str, Any] | None = None,
+    receipts: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    resolved_root = root.resolve()
+    index = (
+        run_index
+        if run_index is not None
+        else _read_json(resolve_control_path(root, "run_index.json"))
+    )
+    selected_ids = set(
+        (index.get("selection") or {}).get("selected_receipt_ids", [])
+    )
     rows = []
     for entry in index.get("receipts", []) if isinstance(index.get("receipts"), list) else []:
         if not isinstance(entry, dict):
             continue
-        receipt_path = (root / str(entry.get("receipt_path", ""))).resolve()
-        if not mcp_server.is_within(receipt_path, root.resolve()):
+        raw_path = str(entry.get("receipt_path", ""))
+        receipt_path = (root / raw_path).resolve()
+        if not mcp_server.is_within(receipt_path, resolved_root):
             continue
-        receipt = _read_json(receipt_path)
+        if receipts is not None and raw_path in receipts:
+            receipt = receipts[raw_path]
+        else:
+            receipt = _read_json(receipt_path)
         rows.append({
             "receipt_id": entry.get("receipt_id"),
             "stage": entry.get("stage") or receipt.get("stage"),
-            "selected": (entry.get("receipt_id") in (index.get("selection") or {}).get("selected_receipt_ids", [])),
+            "selected": entry.get("receipt_id") in selected_ids,
             "exit_code": receipt.get("exit_code"),
             "argv": receipt.get("argv"),
             "started_at": receipt.get("started_at"),
@@ -77,12 +124,22 @@ def _receipts(root: Path) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: str(row.get("started_at") or ""))
 
 
-def _reviews(root: Path) -> list[dict[str, Any]]:
+def _reviews(
+    root: Path,
+    *,
+    reviews: list[tuple[Path, dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
+    resolved_root = root.resolve()
+    if reviews is None:
+        review_items = [
+            (path, _read_json(path))
+            for path in sorted((root / "reports" / "review").glob("*.json"))
+            if mcp_server.is_within(path.resolve(), resolved_root)
+        ]
+    else:
+        review_items = reviews
     rows = []
-    for path in sorted((root / "reports" / "review").glob("*.json")):
-        if not mcp_server.is_within(path.resolve(), root.resolve()):
-            continue
-        report = _read_json(path)
+    for path, report in review_items:
         if "perspective" not in report:
             continue
         rows.append({
@@ -150,25 +207,33 @@ def snapshot(root: Path) -> dict[str, Any]:
     """One recomputed view of a project. Nothing here is cached or written."""
 
     _narrow_mcp_roots(root.resolve())
-    state = _tool(root, "get_run_state")
-    artifacts = _tool(root, "list_artifacts")
+    state = _tool(root, "get_run_state", include_artifacts=True)
+    ctx = _snapshot_context(root)
+    manifest = ctx["manifest"]
+    artifact_rows = state.get("artifacts") or []
+    artifact_errors = state.get("artifact_errors") or []
     try:
-        figures = figure_catalog(root, artifacts.get("artifacts") or [])
+        figures = figure_catalog(root, artifact_rows, manifest=manifest)
         figure_errors = []
     except (OSError, ValueError, TypeError, KeyError) as exc:
         figures = []
         figure_errors = [str(exc)]
     gates = [str(name).lower() for name in (state.get("gates_passed") or [])]
     blocked = str(state.get("first_blocked_gate") or "").lower()
-    receipts = _receipts(root)
-    reviews = _reviews(root)
+    receipts = _receipts(root, run_index=ctx["run_index"], receipts=ctx["receipts"])
+    reviews = _reviews(root, reviews=ctx["reviews"])
     try:
-        user_sources = source_catalog(root)
+        user_sources = source_catalog(
+            root,
+            verify_digests=False,
+            run_index=ctx["run_index"],
+            receipts=ctx["receipts"],
+            reviews=ctx["reviews"],
+        )
         source_errors = []
     except (OSError, ValueError, TypeError) as exc:
         user_sources = []
         source_errors = [str(exc)]
-    manifest = _read_json(resolve_control_path(root, "run_manifest.json"))
     control = manifest.get("control") if isinstance(manifest.get("control"), dict) else {}
     mode_history = [row for row in control.get("operator_mode_history", []) if isinstance(row, dict)]
     checkpoints: dict[str, dict[str, Any]] = {}
@@ -219,14 +284,14 @@ def snapshot(root: Path) -> dict[str, Any]:
         "next_actions": state.get("next_actions") or [],
         "stale_artifacts": state.get("stale_artifacts") or [],
         "pending_human_checkpoints": state.get("pending_human_checkpoints") or [],
-        "artifacts": artifacts.get("artifacts") or [],
-        "artifact_errors": artifacts.get("errors") or [],
+        "artifacts": artifact_rows,
+        "artifact_errors": artifact_errors,
         "receipts": receipts,
         "reviews": reviews,
         "timeline": _timeline(state, receipts, reviews, mode_history),
         "ai_usage_state": manifest.get("ai_usage_state"),
         "sources": [
-            "mcp:get_run_state", "mcp:list_artifacts",
+            "mcp:get_run_state",
             "run_index.json + receipts/*.json", "reports/review/*.json", "run_manifest.json",
         ],
         "read_only": True,

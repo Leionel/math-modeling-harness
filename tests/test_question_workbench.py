@@ -264,3 +264,78 @@ class QuestionWorkbenchTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.project / "custom model.json").is_file())
+
+    def test_writing_spine_is_omitted_by_default_and_opt_in(self):
+        manifest_path = self.project / "run_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["roots"]["paper_plan"] = {"path": "paper_plan.json"}
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        plan = {
+            "run_id": manifest["run_id"],
+            "sections": [
+                {
+                    "section_id": "sec-1",
+                    "title": "Model",
+                    "order": 1,
+                    "phase": 1,
+                    "claim_ids": [],
+                }
+            ],
+            "claims": [],
+            "argument_units": [],
+        }
+        (self.project / "paper_plan.json").write_text(
+            json.dumps(plan), encoding="utf-8"
+        )
+        default_report = question_workbench(self.project)
+        self.assertNotIn("writing_spine", default_report)
+        opt_in_report = question_workbench(self.project, include_writing_spine=True)
+        self.assertIn("writing_spine", opt_in_report)
+        self.assertIsNotNone(opt_in_report["writing_spine"])
+
+    def test_source_catalog_lazy_hashing_and_single_file_read_source(self):
+        from unittest.mock import patch
+
+        reviewed = self.project / "reviewed.tex"
+        reviewed.write_text("version one", encoding="utf-8")
+        review = self.project / "reports/review/test.json"
+        review.parent.mkdir(parents=True, exist_ok=True)
+        review.write_text(
+            json.dumps(
+                {
+                    "perspective": "human_prose",
+                    "reviewed_artifacts": [
+                        {"path": "reviewed.tex", "sha256": sha256_file(reviewed)}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch("workflow_sources.sha256_file", wraps=sha256_file) as mock_sha:
+            lazy_rows = source_catalog(self.project, verify_digests=False)
+            self.assertEqual(mock_sha.call_count, 0)
+        reviewed_row = next(
+            row for row in lazy_rows if row["kind"] == "reviewed_version"
+        )
+        self.assertEqual(reviewed_row["freshness"], "unverified")
+        log_rows = [
+            row
+            for row in lazy_rows
+            if row["kind"] == "log" and row.get("expected_sha256") and row["exists"]
+        ]
+        self.assertTrue(log_rows)
+        self.assertTrue(all(row["freshness"] == "unverified" for row in log_rows))
+
+        with patch("workflow_sources.sha256_file", wraps=sha256_file) as mock_sha:
+            loaded = read_source(self.project, reviewed_row["source_id"])
+            self.assertEqual(mock_sha.call_count, 1)
+        self.assertEqual(loaded["freshness"], "current")
+        self.assertEqual(loaded["text"], "version one")
+
+        reviewed.write_text("version two", encoding="utf-8")
+        with patch("workflow_sources.sha256_file", wraps=sha256_file) as mock_sha:
+            stale = read_source(self.project, reviewed_row["source_id"])
+            self.assertEqual(mock_sha.call_count, 1)
+        self.assertEqual(stale["freshness"], "stale")
+        self.assertEqual(stale["text"], "")
+        self.assertTrue(stale["unavailable_reason"])

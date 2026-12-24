@@ -163,19 +163,40 @@ def _dag_view(state: Any) -> dict[str, Any]:
         return result
     result["errors"].extend(str(item) for item in errors)
     nodes = projection.get("nodes", []) if isinstance(projection, Mapping) else []
+    drifted = {
+        str(event.get("artifact_id")): str(event.get("reason"))
+        for event in events
+        if isinstance(event, Mapping) and event.get("artifact_id")
+    }
     for node in nodes if isinstance(nodes, list) else []:
         if not isinstance(node, Mapping):
             continue
+        artifact_id = node.get("artifact_id")
         item = {
-            "artifact_id": node.get("artifact_id"),
+            "artifact_id": artifact_id,
             "role": node.get("role"),
             "path": node.get("path"),
             "lifecycle": node.get("lifecycle"),
             "freshness": node.get("freshness"),
+            "producer_id": node.get("producer_id"),
+            "producer_receipt_id": node.get("producer_receipt_id"),
+            "digest_owner": node.get("digest_owner"),
+            "dependencies": [
+                str(dep.get("artifact_id"))
+                for dep in (node.get("dependencies") or [])
+                if isinstance(dep, Mapping) and dep.get("artifact_id")
+            ],
+            "drift_reason": drifted.get(str(artifact_id)),
         }
         result["artifacts"].append(item)
         if item["freshness"] != "current":
-            result["stale_artifacts"].append(item)
+            result["stale_artifacts"].append({
+                "artifact_id": item["artifact_id"],
+                "role": item["role"],
+                "path": item["path"],
+                "lifecycle": item["lifecycle"],
+                "freshness": item["freshness"],
+            })
     # Events contain expected/actual hashes. Keep only causal identity in the
     # status view; status is not an integrity registry.
     for event in events:

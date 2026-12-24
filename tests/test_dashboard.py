@@ -196,6 +196,155 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_snapshot_skips_source_hashing_while_read_source_detects_stale_review(self) -> None:
+        from _common import sha256_file
+        from workflow_sources import read_source
+
+        reviewed = self.project / "reviewed_snapshot.tex"
+        reviewed.write_text("reviewed v1", encoding="utf-8")
+        self.addCleanup(lambda: reviewed.unlink(missing_ok=True))
+
+        review_dir = self.project / "reports" / "review"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        review_file = review_dir / "snapshot_test.json"
+        review_file.write_text(
+            json.dumps({
+                "perspective": "human_prose",
+                "independence_level": "L1_fresh_context",
+                "verdict": "pass",
+                "reviewed_at": "2026-09-19T00:00:00+00:00",
+                "findings": [],
+                "reviewed_artifacts": [
+                    {"path": "reviewed_snapshot.tex", "sha256": sha256_file(reviewed)},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: review_file.unlink(missing_ok=True))
+
+        log_dir = self.project / "receipts"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stdout_log = log_dir / "snap_rec.stdout"
+        stdout_log.write_text("log line\n", encoding="utf-8")
+        self.addCleanup(lambda: stdout_log.unlink(missing_ok=True))
+        rec_file = log_dir / "snap_rec.json"
+        rec_file.write_text(
+            json.dumps({
+                "receipt_id": "REC-SNAP-1",
+                "stage": "smoke",
+                "exit_code": 0,
+                "argv": ["python", "model.py"],
+                "started_at": "2026-09-19T00:00:00+00:00",
+                "finished_at": "2026-09-19T00:00:01+00:00",
+                "stdout_path": "receipts/snap_rec.stdout",
+                "stdout_sha256": sha256_file(stdout_log),
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: rec_file.unlink(missing_ok=True))
+
+        index_path = console.resolve_control_path(self.project, "run_index.json")
+        orig_index = index_path.read_bytes()
+        self.addCleanup(index_path.write_bytes, orig_index)
+        index_data = json.loads(orig_index.decode("utf-8"))
+        index_data.setdefault("receipts", []).append({
+            "receipt_id": "REC-SNAP-1",
+            "stage": "smoke",
+            "receipt_path": "receipts/snap_rec.json",
+        })
+        index_path.write_text(json.dumps(index_data), encoding="utf-8")
+
+        with patch("workflow_sources.sha256_file", wraps=sha256_file) as mock_source_sha, \
+             patch("artifact_dag_projector.sha256_file", wraps=sha256_file) as mock_dag_sha:
+            snap = console.snapshot(self.project)
+            self.assertEqual(mock_source_sha.call_count, 0)
+            self.assertEqual(mock_dag_sha.call_count, 0)
+
+        reviewed_entry = next(
+            row for row in snap["user_sources"] if row["source_id"] == "review:snapshot_test:0"
+        )
+        self.assertEqual(reviewed_entry["freshness"], "unverified")
+
+        reviewed.write_text("reviewed v2 modified", encoding="utf-8")
+        stale = read_source(self.project, "review:snapshot_test:0")
+        self.assertEqual(stale["freshness"], "stale")
+        self.assertEqual(stale["text"], "")
+        self.assertTrue(stale["unavailable_reason"])
+
+    def test_snapshot_reads_control_files_once_and_does_not_call_list_artifacts(self) -> None:
+        review_dir = self.project / "reports" / "review"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        review_file = review_dir / "single_pass.json"
+        review_file.write_text(
+            json.dumps({
+                "perspective": "semantic_critic",
+                "independence_level": "L1_fresh_context",
+                "verdict": "pass",
+                "reviewed_at": "2026-09-19T00:00:00+00:00",
+                "findings": [],
+                "reviewed_artifacts": [],
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: review_file.unlink(missing_ok=True))
+
+        rec_dir = self.project / "receipts"
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        rec_file = rec_dir / "single_pass_rec.json"
+        rec_file.write_text(
+            json.dumps({
+                "receipt_id": "REC-ONCE-1",
+                "stage": "smoke",
+                "exit_code": 0,
+                "argv": ["python", "model.py"],
+                "started_at": "2026-09-19T00:00:00+00:00",
+                "finished_at": "2026-09-19T00:00:01+00:00",
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: rec_file.unlink(missing_ok=True))
+
+        index_path = console.resolve_control_path(self.project, "run_index.json")
+        orig_index = index_path.read_bytes()
+        self.addCleanup(index_path.write_bytes, orig_index)
+        index_data = json.loads(orig_index.decode("utf-8"))
+        index_data.setdefault("receipts", []).append({
+            "receipt_id": "REC-ONCE-1",
+            "stage": "smoke",
+            "receipt_path": "receipts/single_pass_rec.json",
+        })
+        index_path.write_text(json.dumps(index_data), encoding="utf-8")
+
+        tracked = {
+            console.resolve_control_path(self.project, "run_manifest.json").resolve(): 0,
+            index_path.resolve(): 0,
+            rec_file.resolve(): 0,
+            review_file.resolve(): 0,
+        }
+        orig_read_text = Path.read_text
+
+        def counting_read_text(path_self: Path, *args, **kwargs) -> str:
+            resolved = path_self.resolve()
+            if resolved in tracked:
+                tracked[resolved] += 1
+            return orig_read_text(path_self, *args, **kwargs)
+
+        called_tools: list[str] = []
+        orig_tool = console._tool
+
+        def tracking_tool(root: Path, name: str, **kwargs):
+            called_tools.append(name)
+            return orig_tool(root, name, **kwargs)
+
+        with patch.object(Path, "read_text", counting_read_text), \
+             patch.object(console, "_tool", side_effect=tracking_tool):
+            snap = console.snapshot(self.project)
+
+        self.assertEqual(called_tools, ["get_run_state"])
+        self.assertTrue(snap["artifacts"])
+        for path, count in tracked.items():
+            self.assertLessEqual(count, 1, f"{path} was read {count} times in-process during snapshot()")
+
 
 if __name__ == "__main__":
     unittest.main()
