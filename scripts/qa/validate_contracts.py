@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -790,7 +791,7 @@ def _cross_references(
     return errors, warnings
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--run-manifest", required=True)
@@ -800,7 +801,7 @@ def main() -> int:
     parser.add_argument("--schema-dir")
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     schema_dir = Path(args.schema_dir).resolve() if args.schema_dir else Path(__file__).resolve().parents[2] / "schemas"

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,12 @@ from validate_contracts import _validate_document  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--submission-manifest", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--schema-dir")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     path = resolve_path(args.submission_manifest, root).resolve()
