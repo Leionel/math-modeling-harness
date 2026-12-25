@@ -28,16 +28,69 @@ const path = require("node:path");
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url);
     await page.locator(".action").waitFor();
+    assert.equal(await page.locator("#close-inspector").count(), 0);
+    assert.equal(
+      await page.locator("#inspector").getByText("诊断原文", { exact: true }).count(),
+      0,
+    );
     await page.screenshot({
       path: path.join(output, "overview.png"),
       scale: "css",
     });
-    await page
-      .getByRole("button", { name: "复制检查命令", exact: true })
-      .click();
+    const initialShellText = await page.locator("#shell").textContent();
+    const initialIsPosix = initialShellText.includes("POSIX");
+    await page.locator('.action [data-copy="check"]').click();
+    await page.locator("#notice.visible").waitFor();
+    assert.ok(
+      (await page.locator("#notice").textContent()).includes(
+        initialIsPosix ? "POSIX" : "PowerShell",
+      ),
+    );
     assert.match(
       await page.evaluate(() => navigator.clipboard.readText()),
       /harness'? '?check'? '?M1'? '?--project/,
+    );
+    await page.locator("#shell").click();
+    const toggledShell = await page.evaluate(() =>
+      localStorage.getItem("harness-console-shell"),
+    );
+    assert.equal(toggledShell, initialIsPosix ? "powershell" : "posix");
+    await page.locator('.action [data-copy="check"]').click();
+    const toggledCopied = await page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
+    assert.match(toggledCopied, /harness'? '?check'? '?M1'? '?--project/);
+    if (toggledShell === "powershell") {
+      assert.ok(toggledCopied.includes("'"));
+    }
+    assert.ok(
+      (await page.locator("#notice").textContent()).includes(
+        toggledShell === "posix" ? "POSIX" : "PowerShell",
+      ),
+    );
+    await page.locator('#content [data-kind="issue"]').first().click();
+    assert.equal(
+      await page
+        .locator('#content [data-kind="issue"]')
+        .first()
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.ok(await page.locator("#close-inspector").isVisible());
+    assert.ok(
+      await page
+        .locator("#inspector")
+        .getByText("诊断原文", { exact: true })
+        .isVisible(),
+    );
+    await page.locator("#close-inspector").click();
+    assert.equal(await page.locator("#close-inspector").count(), 0);
+    assert.equal(
+      await page
+        .locator('#content [data-kind="issue"]')
+        .first()
+        .getAttribute("aria-pressed"),
+      "false",
     );
     for (const nav of [
       "题目与模型",
@@ -51,8 +104,17 @@ const path = require("node:path");
         .getByRole("button", { name: nav, exact: true })
         .click();
       assert.ok(await page.locator("h1").isVisible());
+      assert.equal(await page.locator("#close-inspector").count(), 0);
+      assert.equal(
+        await page
+          .locator("#inspector")
+          .getByText("诊断原文", { exact: true })
+          .count(),
+        0,
+      );
     }
     await page.locator("#content [data-kind=artifact]").first().click();
+    assert.ok(await page.locator("#close-inspector").isVisible());
     assert.ok(
       await page
         .locator("#inspector")
@@ -63,6 +125,8 @@ const path = require("node:path");
       path: path.join(output, "deliverables.png"),
       scale: "css",
     });
+    await page.locator("#close-inspector").click();
+    assert.equal(await page.locator("#close-inspector").count(), 0);
     await page
       .getByRole("textbox", { name: "搜索产物" })
       .fill("definitely-no-artifact");

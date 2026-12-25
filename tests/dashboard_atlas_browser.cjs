@@ -42,12 +42,21 @@ const path = require("node:path");
     await page
       .locator('[data-id="FIG-Q2-MECHANISM"][data-kind="figure"]')
       .click();
+    assert.equal(
+      await page
+        .locator('[data-id="FIG-Q2-MECHANISM"][data-kind="figure"]')
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    assert.ok(await page.locator("#close-inspector").isVisible());
     await page
       .getByRole("button", { name: "复制完整 prompt", exact: true })
       .click();
-    const prompt = actual.figures.find(
+    await page.locator("#notice.visible").waitFor();
+    const mechanism = actual.figures.find(
       (f) => f.figure_id === "FIG-Q2-MECHANISM",
-    ).prompt;
+    );
+    const prompt = mechanism.prompt;
     assert.equal(
       (await page.evaluate(() => navigator.clipboard.readText())).replace(
         /\r\n/g,
@@ -55,10 +64,53 @@ const path = require("node:path");
       ),
       prompt.replace(/\r\n/g, "\n"),
     );
+    await page.locator("#inspector details").first().locator("summary").click();
+    for (const expectedShell of ["posix", "powershell"]) {
+      const current = await page.locator("#shell").textContent();
+      const wantsPosix = expectedShell === "posix";
+      if (current.includes("POSIX") !== wantsPosix) {
+        await page.locator("#shell").click();
+        await page
+          .locator("#inspector details")
+          .first()
+          .locator("summary")
+          .click();
+      }
+      const preTexts = await page
+        .locator("#inspector details")
+        .first()
+        .locator("pre")
+        .allTextContents();
+      assert.equal(preTexts[0], mechanism.request_command[expectedShell]);
+      assert.equal(preTexts[1], mechanism.collect_command[expectedShell]);
+      await page.locator('[data-atlas-copy="request"]').click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        mechanism.request_command[expectedShell],
+      );
+      await page.locator('[data-atlas-copy="collect"]').click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        mechanism.collect_command[expectedShell],
+      );
+      assert.ok(
+        (await page.locator("#notice").textContent()).includes(
+          wantsPosix ? "POSIX" : "PowerShell",
+        ),
+      );
+    }
     await page.screenshot({
       path: path.join(output, "generation-prompt.png"),
       scale: "css",
     });
+    await page.locator("#close-inspector").click();
+    assert.equal(await page.locator("#close-inspector").count(), 0);
+    assert.equal(
+      await page
+        .locator('[data-id="FIG-Q2-MECHANISM"][data-kind="figure"]')
+        .getAttribute("aria-pressed"),
+      "false",
+    );
     await page.locator('[data-question="unlinked"]').click();
     assert.equal(await page.locator(".figure-tile").count(), 1); // tutorial FIG-Q2 has no declared link
     await page.locator('[data-question="q2"]').click();

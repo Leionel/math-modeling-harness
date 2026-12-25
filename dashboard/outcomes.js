@@ -166,9 +166,11 @@ function inspectFigure(id) {
   const f = (data.figures || []).find((f) => f.figure_id === id);
   if (!f) return { title: tr("图不可用", "Figure unavailable"), body: "" };
   let body = `<p class="badge">${esc(figureWord(f.kind))}</p><h2>${esc(f.message || f.purpose || tr("图约待填写", "Fill the figure brief"))}</h2><dl><dt>${tr("关联小问", "Linked questions")}</dt><dd>${esc(f.question_ids.join(" · ") || tr("未关联；不能按文件名推断", "Unlinked; filenames supply no question ids"))}</dd><dt>${tr("图注 / 主张", "Caption / claim")}</dt><dd>${esc(f.caption || "—")}</dd><dt>${tr("评审记录", "Review record")}</dt><dd>${esc(figureWord(f.review_status))} · QA ${esc(f.qa_status)}</dd><dt>${tr("实际图文件", "Actual files")}</dt><dd>${f.previews.map((p, i) => `<p><code>${esc(p.path)}</code><br>${esc(p.exists ? word(p.freshness) : tr("尚未生成", "Not produced"))} · ${p.registered ? tr("已登记", "Registered") : tr("图约引用，未登记", "Plan reference, unregistered")}<br>${p.exists ? `<a href="${figureURL(f, i, true)}" download>${tr("下载原文件", "Download original")}</a>` : ""}</p>`).join("") || tr("没有声明图文件", "No declared visual file")}</dd></dl>${f.brief_exists ? `<button data-kind="source" data-id="${esc("figure:" + f.figure_id + ":brief")}">${tr("查看图约", "View figure brief")}</button>` : ""}`;
-  if (f.prompt)
-    body += `<section class="prompt-panel"><h2>${tr("生图 prompt", "Generation prompt")}</h2><p class="small">${esc(figureWord(f.prompt_state))}<br><code>${esc(f.prompt_source)}</code></p><pre>${esc(f.prompt)}</pre><button class="primary" data-atlas-copy="prompt">${tr("复制完整 prompt", "Copy full prompt")}</button></section><p class="small muted">${tr("先核对比赛 AI 规则。在可用生图工具中粘贴 prompt，生成图片仍需科学、视觉和最终尺寸复核。", "Confirm competition AI rules. Paste into an available tool; scientific, visual and final-size review remain required.")}</p><details><summary>${tr("生成与收回流程", "Generation & collection")}</summary><p class="small">${tr("仅在规则明确允许且工具可用时，先运行请求命令。生成 PNG 后保存到下列路径，再收回、登记 AI 使用并评审。复制不会执行。", "Only if allowed and a tool is available, record the request. Save the PNG at the path below, collect, disclose AI use and review. Copying does not execute.")}</p><pre>${esc(f.request_command.powershell)}</pre><button data-atlas-copy="request">${tr("复制请求命令", "Copy request command")}</button><button data-atlas-copy="request-posix">${tr("复制 bash 请求命令", "Copy bash request")}</button><pre>${esc(f.collect_command.powershell)}</pre><button data-atlas-copy="collect">${tr("复制收回命令", "Copy collection command")}</button></details>`;
-  else
+  if (f.prompt) {
+    const reqCmd = f.request_command?.[shell] || f.request_command?.powershell || "";
+    const colCmd = f.collect_command?.[shell] || f.collect_command?.powershell || "";
+    body += `<section class="prompt-panel"><h2>${tr("生图 prompt", "Generation prompt")}</h2><p class="small">${esc(figureWord(f.prompt_state))}<br><code>${esc(f.prompt_source)}</code></p><pre>${esc(f.prompt)}</pre><button class="primary" data-atlas-copy="prompt">${tr("复制完整 prompt", "Copy full prompt")}</button></section><p class="small muted">${tr("先核对比赛 AI 规则。在可用生图工具中粘贴 prompt，生成图片仍需科学、视觉和最终尺寸复核。", "Confirm competition AI rules. Paste into an available tool; scientific, visual and final-size review remain required.")}</p><details><summary>${tr("生成与收回流程", "Generation & collection")}</summary><p class="small">${tr("仅在规则明确允许且工具可用时，先运行请求命令。生成 PNG 后保存到下列路径，再收回、登记 AI 使用并评审。复制不会执行。", "Only if allowed and a tool is available, record the request. Save the PNG at the path below, collect, disclose AI use and review. Copying does not execute.")}</p><pre>${esc(reqCmd)}</pre><button data-atlas-copy="request">${tr(`复制 ${shellLabel()} 请求命令`, `Copy ${shellLabel()} request command`)}</button><pre>${esc(colCmd)}</pre><button data-atlas-copy="collect">${tr(`复制 ${shellLabel()} 收回命令`, `Copy ${shellLabel()} collection command`)}</button></details>`;
+  } else
     body += `<p class="outcome-note small">${f.kind === "data" ? tr("结果图必须由数据与绘图脚本生成。", "Plot data figures from evidence and code.") : f.kind === "concept" ? tr("结构图保留可编辑源；需要生图替代时，应在图约中明确声明。", "Keep editable concept sources; declare any illustration alternative.") : tr("先完整填写图约并声明图类型，才能提供生图 prompt。", "Fill the brief and declare its route for a generation prompt.")}</p>${f.prompt_error ? `<details><summary>${tr("图约缺项", "Brief diagnostics")}</summary><pre>${esc(f.prompt_error)}</pre></details>` : ""}`;
   if (f.previews.some((p) => p.exists && p.inline)) {
     $("content").insertAdjacentHTML(
@@ -232,18 +234,26 @@ document.addEventListener("click", async (e) => {
       key === "prompt"
         ? f.prompt
         : key === "collect"
-          ? f.collect_command.powershell
-          : key === "request-posix"
-            ? f.request_command.posix
-            : f.request_command.powershell;
+          ? f.collect_command?.[shell] || f.collect_command?.powershell || ""
+          : f.request_command?.[shell] || f.request_command?.powershell || "";
     try {
       await navigator.clipboard.writeText(text);
-      $("notice").textContent =
+      showToast(
         key === "prompt"
           ? tr("已复制完整 prompt", "Full prompt copied")
-          : tr("已复制完整命令", "Full command copied");
+          : tr(
+              `已复制 ${shellLabel()} 命令`,
+              `${shellLabel()} command copied`,
+            ),
+      );
     } catch {
-      $("notice").textContent = text;
+      showToast(
+        tr(
+          "无法访问剪贴板，请手动复制：",
+          "Clipboard unavailable; copy manually: ",
+        ) + text,
+        true,
+      );
     }
     return;
   }
