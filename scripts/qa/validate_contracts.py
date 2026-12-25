@@ -195,10 +195,28 @@ def _validate_document(path: Path, schema_path: Path) -> tuple[Any | None, list[
         return None, [f"{path}: {exc}"], "fallback"
 
 
+_SCHEMA_CACHE: dict[tuple[Path, int, int], Any] = {}
+
+
+def _load_schema_cached(schema_path: Path) -> Any:
+    resolved = schema_path.resolve()
+    stat = resolved.stat()
+    key = (resolved, stat.st_mtime_ns, stat.st_size)
+    cached = _SCHEMA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    schema = load_structured(resolved)
+    stale_keys = [existing for existing in _SCHEMA_CACHE if existing[0] == resolved]
+    for existing in stale_keys:
+        del _SCHEMA_CACHE[existing]
+    _SCHEMA_CACHE[key] = schema
+    return schema
+
+
 def validate_value(value: Any, schema_path: Path) -> list[str]:
     """Validate an in-memory producer result before its first write."""
 
-    schema = load_structured(schema_path)
+    schema = _load_schema_cached(schema_path)
     if not isinstance(schema, dict):
         return [f"{schema_path}: schema must be an object"]
     errors: list[str] = []

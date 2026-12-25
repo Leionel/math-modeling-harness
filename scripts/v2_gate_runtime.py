@@ -833,7 +833,14 @@ def _v2_gate_w1(state: Any, capabilities: Any, errors: list[str], evidence: dict
         _v2_dispatch_contracts(state, evidence, errors)
     _v2_checkpoint_required(state, capabilities, "w1", errors)
 
-def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_w2(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    review_evaluation: tuple[dict[str, Any], list[str]] | None = None,
+) -> None:
     dag_path = state.root_path("artifact_dag")
     if dag_path is None or not dag_path.is_file():
         errors.append("W2 requires the canonical artifact DAG")
@@ -972,14 +979,17 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
     _v2_dispatch_contracts(state, evidence, errors)
     # Review Execution Plane: W2 consumes real review reports only. The
     # manifest stores no review status, so nothing is self-reported here.
-    try:
-        from qa.review_evidence import evaluate_w2_review  # type: ignore
+    if review_evaluation is not None:
+        review_summary, review_errors = review_evaluation
+    else:
+        try:
+            from qa.review_evidence import evaluate_w2_review  # type: ignore
 
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
-    except ImportError:  # pragma: no cover - direct-script import edge
-        from review_evidence import evaluate_w2_review  # type: ignore
+            review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+        except ImportError:  # pragma: no cover - direct-script import edge
+            from review_evidence import evaluate_w2_review  # type: ignore
 
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+            review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
     errors.extend(review_errors)
     evidence["review"] = review_summary
     _v2_checkpoint_required(state, capabilities, "w2", errors)
@@ -1066,13 +1076,20 @@ _V2_GATE_BRANCHES = {
 }
 
 
-def _v2_gate(state: Any, gate: str) -> tuple[bool, list[str], list[str], dict[str, Any]]:
+def _v2_gate(
+    state: Any,
+    gate: str,
+    *,
+    review_evaluation: tuple[dict[str, Any], list[str]] | None = None,
+) -> tuple[bool, list[str], list[str], dict[str, Any]]:
     errors: list[str] = []
     warnings: list[str] = []
     evidence: dict[str, Any] = {"manifest": rel_path(state.manifest_path, state.root), "profile": rel_path(state.profile_path, state.root)}
     branch = _V2_GATE_BRANCHES.get(gate)
     if branch is None:
         errors.append(f"unsupported v2 gate: {gate}")
+    elif gate == "w2":
+        _v2_gate_w2(state, state.capabilities, errors, evidence, review_evaluation=review_evaluation)
     else:
         branch(state, state.capabilities, errors, evidence)
     return not errors, errors, warnings, evidence
