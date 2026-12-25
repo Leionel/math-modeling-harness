@@ -2,20 +2,152 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent / "qa"
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
+import artifact_dag_projector  # noqa: E402
 from _common import child_env, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
-from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from checker_dispatch import run_checker_command  # noqa: E402
 from qa.smoke_coverage import smoke_coverage_errors  # noqa: E402
+
+
+_MUTATING_CHECKER_FLAGS = ("--output", "--claim-inventory-output")
+
+
+def _is_cacheable_checker(argv: tuple[str, ...], report_path: Path | None) -> bool:
+    """Return False for checkers that write persistent output files."""
+
+    if report_path is not None:
+        return False
+    for arg in argv:
+        if arg in _MUTATING_CHECKER_FLAGS or any(arg.startswith(f"{flag}=") for flag in _MUTATING_CHECKER_FLAGS):
+            return False
+    return True
+
+
+class EvaluationContext:
+    """Ephemeral per-invocation cache for read-only status and v2 gate evaluation.
+
+    Never persist an instance across separate invocations, to disk, or in
+    module-level globals. All cached payloads are returned as deep copies so
+    callers cannot mutate shared state.
+    """
+
+    def __init__(self) -> None:
+        self._checker_cache: dict[tuple[str, tuple[str, ...], str], tuple[int, str, str, Any | None]] = {}
+        self._dag_cache: dict[tuple[str, str], tuple[dict[str, Any], list[str], list[dict[str, Any]]]] = {}
+        self._review_cache: dict[tuple[str, str, str | None, bool, str | None], dict[str, Any]] = {}
+
+    def run_checker_raw(
+        self,
+        script_path: str,
+        argv: list[str],
+        *,
+        cwd: Path,
+        report_path: Path | None = None,
+    ) -> tuple[int, str, str, Any | None]:
+        """Run one leaf checker subprocess, memoizing read-only invocations."""
+
+        normalized_script = str(Path(script_path).resolve())
+        normalized_argv = tuple(str(arg) for arg in argv)
+        normalized_cwd = str(Path(cwd).resolve())
+        cacheable = _is_cacheable_checker(normalized_argv, report_path)
+        key = (normalized_script, normalized_argv, normalized_cwd)
+
+        if cacheable and key in self._checker_cache:
+            returncode, stdout, stderr, parsed_report = self._checker_cache[key]
+            return returncode, stdout, stderr, copy.deepcopy(parsed_report)
+
+        result = run_checker_command(
+            [sys.executable, normalized_script, *normalized_argv],
+            cwd=normalized_cwd,
+            env=child_env(),
+        )
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        try:
+            parsed_report: Any | None = json.loads(stdout)
+        except json.JSONDecodeError:
+            parsed_report = None
+
+        if cacheable:
+            self._checker_cache[key] = (result.returncode, stdout, stderr, parsed_report)
+        return result.returncode, stdout, stderr, copy.deepcopy(parsed_report)
+
+    def run_check(self, label: str, command: list[str], *, cwd: Path) -> dict[str, Any]:
+        """Adapter for run_deterministic_qa's pluggable check runner callback."""
+
+        if command and command[0] == sys.executable:
+            script_path, argv = command[1], command[2:]
+        else:
+            script_path, argv = command[0], command[1:]
+        exit_code, stdout, stderr, parsed_report = self.run_checker_raw(script_path, argv, cwd=cwd)
+        if parsed_report is None:
+            report: Any = {"ok": False, "errors": ["check did not emit a JSON report"], "stdout": stdout}
+        else:
+            report = parsed_report
+        return {
+            "label": label,
+            "ok": exit_code == 0 and isinstance(report, dict) and report.get("ok") is True,
+            "exit_code": exit_code,
+            "report": report,
+            "stderr": stderr,
+        }
+
+    def project_dag(
+        self,
+        dag_path: Path,
+        project_root: Path,
+        *,
+        dag: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+        """Memoize ``project_artifact_dag`` per (dag_path, project_root)."""
+
+        key = (str(dag_path.resolve()), str(project_root.resolve()))
+        if key not in self._dag_cache:
+            dag_doc = dag if dag is not None else load_structured(dag_path)
+            projection, dag_errors, events = artifact_dag_projector.project_artifact_dag(
+                dag_doc,
+                project_root=project_root,
+            )
+            self._dag_cache[key] = (projection, list(dag_errors), list(events))
+        projection, dag_errors, events = self._dag_cache[key]
+        return copy.deepcopy(projection), list(dag_errors), copy.deepcopy(events)
+
+    def summarize_review(
+        self,
+        root: Path,
+        preset: str,
+        *,
+        run_id: str | None = None,
+        require_registration: bool = True,
+        human_focus_section: str | None = None,
+    ) -> dict[str, Any]:
+        """Memoize ``summarize_review`` per (root, preset, run_id, flags)."""
+
+        key = (str(root.resolve()), preset, run_id, require_registration, human_focus_section)
+        if key not in self._review_cache:
+            try:
+                from qa import review_evidence as _review_evidence  # type: ignore
+            except ImportError:  # pragma: no cover - direct-script import edge
+                import review_evidence as _review_evidence  # type: ignore
+
+            self._review_cache[key] = _review_evidence.summarize_review(
+                root,
+                preset,
+                run_id=run_id,
+                require_registration=require_registration,
+                human_focus_section=human_focus_section,
+            )
+        return copy.deepcopy(self._review_cache[key])
 
 def _v2_root_artifacts(state: Any, role: str) -> list[tuple[dict[str, Any], Path]]:
     """Return canonical DAG nodes for a role; manifest artifacts are not read."""
@@ -217,50 +349,26 @@ def _v2_require_role(
     return node, path
 
 
-def _v2_run_checker(
-    state: Any,
+def _record_checker_result(
     label: str,
-    checker_args: list[str],
+    exit_code: int,
+    report: Any,
+    stdout: str,
+    stderr: str,
     evidence: dict[str, Any],
     errors: list[str],
-    *,
-    report_path: Path | None = None,
 ) -> bool:
-    """Dispatch one existing checker and preserve its raw failure evidence."""
+    """Append one checker record to evidence and extract any blocking errors."""
 
-    result = run_checker_command(
-        [sys.executable, *checker_args],
-        cwd=str(state.root),
-        env=child_env(),
-    )
-    stdout = result.stdout or ""
-    stderr = result.stderr or ""
-    try:
-        report = json.loads(stdout)
-    except json.JSONDecodeError:
-        report = {
-            "ok": False,
-            "errors": [
-                f"checker did not emit a JSON report (exit_code={result.returncode})",
-                *(line for line in (stdout.strip(), stderr.strip()) if line),
-            ],
-        }
-    if report_path is not None and report_path.is_file():
-        try:
-            generated = load_structured(report_path)
-        except (OSError, ValueError, TypeError):
-            generated = None
-        if isinstance(generated, dict):
-            report = generated
     checker_record = {
         "label": label,
-        "exit_code": result.returncode,
-        "report": report,
+        "exit_code": exit_code,
+        "report": copy.deepcopy(report),
         "stdout": stdout,
         "stderr": stderr,
     }
     evidence.setdefault("checkers", []).append(checker_record)
-    ok = result.returncode == 0 and isinstance(report, dict) and report.get("ok") is True
+    ok = exit_code == 0 and isinstance(report, dict) and report.get("ok") is True
     if not ok:
         reported = report.get("errors") if isinstance(report, dict) else None
         if isinstance(reported, list) and reported:
@@ -282,8 +390,47 @@ def _v2_run_checker(
             if nested:
                 errors.extend(f"{label}: {message}" for message in nested)
             else:
-                errors.append(f"{label}: checker exited {result.returncode}; raw output retained in generated report")
+                errors.append(f"{label}: checker exited {exit_code}; raw output retained in generated report")
     return ok
+
+
+def _v2_run_checker(
+    state: Any,
+    label: str,
+    checker_args: list[str],
+    evidence: dict[str, Any],
+    errors: list[str],
+    *,
+    report_path: Path | None = None,
+    context: EvaluationContext | None = None,
+) -> bool:
+    """Dispatch one existing checker and preserve its raw failure evidence."""
+
+    ctx = context if context is not None else EvaluationContext()
+    exit_code, stdout, stderr, parsed_report = ctx.run_checker_raw(
+        checker_args[0],
+        checker_args[1:],
+        cwd=state.root,
+        report_path=report_path,
+    )
+    if parsed_report is None:
+        report: Any = {
+            "ok": False,
+            "errors": [
+                f"checker did not emit a JSON report (exit_code={exit_code})",
+                *(line for line in (stdout.strip(), stderr.strip()) if line),
+            ],
+        }
+    else:
+        report = parsed_report
+    if report_path is not None and report_path.is_file():
+        try:
+            generated = load_structured(report_path)
+        except (OSError, ValueError, TypeError):
+            generated = None
+        if isinstance(generated, dict):
+            report = generated
+    return _record_checker_result(label, exit_code, report, stdout, stderr, evidence, errors)
 
 
 def _v2_contract_paths(state: Any, errors: list[str]) -> dict[str, Path] | None:
@@ -296,7 +443,13 @@ def _v2_contract_paths(state: Any, errors: list[str]) -> dict[str, Path] | None:
     return paths if len(paths) == 4 else None
 
 
-def _v2_dispatch_contracts(state: Any, evidence: dict[str, Any], errors: list[str]) -> bool:
+def _v2_dispatch_contracts(
+    state: Any,
+    evidence: dict[str, Any],
+    errors: list[str],
+    *,
+    context: EvaluationContext | None = None,
+) -> bool:
     paths = _v2_contract_paths(state, errors)
     if paths is None:
         return False
@@ -315,6 +468,7 @@ def _v2_dispatch_contracts(state: Any, evidence: dict[str, Any], errors: list[st
         ],
         evidence,
         errors,
+        context=context,
     )
 
 
@@ -508,7 +662,14 @@ def _v2_checkpoint_required(state: Any, capabilities: Any, gate: str, errors: li
     errors.append(f"{gate.upper()} requires a confirmed {gate.upper()} human checkpoint")
 
 
-def _v2_run_safety_checker(state: Any, capabilities: Any, evidence: dict[str, Any], errors: list[str]) -> None:
+def _v2_run_safety_checker(
+    state: Any,
+    capabilities: Any,
+    evidence: dict[str, Any],
+    errors: list[str],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     if not capabilities.require_contest_safety:
         return
     _v2_run_checker(
@@ -522,10 +683,18 @@ def _v2_run_safety_checker(state: Any, capabilities: Any, evidence: dict[str, An
         ],
         evidence,
         errors,
+        context=context,
     )
 
 
-def _v2_gate_m1(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_m1(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     errors.extend(_v2_profile_errors(state))
     registry_scripts = _v2_registry_entry_scripts(errors)
     _, model_contract = _v2_require_role(state, "model_contract", errors)
@@ -542,7 +711,7 @@ def _v2_gate_m1(state: Any, capabilities: Any, errors: list[str], evidence: dict
             modeling_args.append("--formal")
         if capabilities.require_scope_contract:
             modeling_args.append("--require-scope-contract")
-        _v2_run_checker(state, "check_modeling_plan", modeling_args, evidence, errors)
+        _v2_run_checker(state, "check_modeling_plan", modeling_args, evidence, errors, context=context)
     units_script = registry_scripts.get("unit-consistency")
     if model_contract is not None and model_contract.is_file():
         if units_script is not None:
@@ -557,6 +726,7 @@ def _v2_gate_m1(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 ],
                 evidence,
                 errors,
+                context=context,
             )
     dag_path = state.root_path("artifact_dag")
     dag_script = registry_scripts.get("artifact-freshness")
@@ -568,12 +738,20 @@ def _v2_gate_m1(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 [dag_script, "--project-root", str(state.root), "--dag", str(dag_path), "--strict"],
                 evidence,
                 errors,
+                context=context,
             )
     _v2_checkpoint_required(state, capabilities, "m1", errors)
-    _v2_run_safety_checker(state, capabilities, evidence, errors)
+    _v2_run_safety_checker(state, capabilities, evidence, errors, context=context)
     evidence["capabilities"] = state.capabilities.to_dict()
 
-def _v2_gate_p1(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_p1(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     _, receipts, receipt_errors = _v2_receipt_projection(state)
     errors.extend(receipt_errors)
     smoke = [
@@ -680,7 +858,14 @@ def _v2_resolve_active_freeze_lineage(
     return active
 
 
-def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_p2(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     index, receipts, receipt_errors = _v2_receipt_projection(state)
     errors.extend(receipt_errors)
     selected_ids = index.get("selection", {}).get("selected_receipt_ids", []) if isinstance(index, dict) else []
@@ -784,6 +969,7 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 implementation_args,
                 evidence,
                 errors,
+                context=context,
             )
         if model_contract is not None and model_contract.is_file():
             _v2_run_checker(
@@ -797,13 +983,21 @@ def _v2_gate_p2(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 ],
                 evidence,
                 errors,
+                context=context,
             )
     evidence["selected_full_receipt_ids"] = [row.get("receipt_id") for row in full]
     evidence["freeze_receipt_ids"] = [row.get("receipt_id") for row in all_freeze]
     evidence["active_freeze_receipt_ids"] = [row.get("receipt_id") for row in freeze]
     _v2_checkpoint_required(state, capabilities, "p2", errors)
 
-def _v2_gate_w1(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_w1(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     frozen_nodes = _v2_root_artifacts(state, "frozen_results")
     if len(frozen_nodes) != 1 or not frozen_nodes[0][1].is_file():
         errors.append("W1 requires a current frozen_results artifact")
@@ -829,11 +1023,20 @@ def _v2_gate_w1(state: Any, capabilities: Any, errors: list[str], evidence: dict
             ],
             evidence,
             errors,
+            context=context,
         )
-        _v2_dispatch_contracts(state, evidence, errors)
+        _v2_dispatch_contracts(state, evidence, errors, context=context)
     _v2_checkpoint_required(state, capabilities, "w1", errors)
 
-def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_w2(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
+    ctx = context if context is not None else EvaluationContext()
     dag_path = state.root_path("artifact_dag")
     if dag_path is None or not dag_path.is_file():
         errors.append("W2 requires the canonical artifact DAG")
@@ -843,7 +1046,7 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
             if not isinstance(dag, dict) or dag.get("schema_version") != "2.0":
                 errors.append("W2 artifact DAG must be v2")
             else:
-                projection, dag_errors, events = project_artifact_dag(dag, project_root=state.root)
+                projection, dag_errors, events = ctx.project_dag(dag_path, state.root, dag=dag)
                 errors.extend(dag_errors)
                 if events:
                     errors.append("W2 artifact DAG has stale or invalidated artifacts")
@@ -905,87 +1108,89 @@ def _v2_gate_w2(state: Any, capabilities: Any, errors: list[str], evidence: dict
     if capabilities.require_final_pdf_hash:
         _v2_require_dag_digests(state, ("pdf",), errors)
     if contract_paths is not None and len(role_paths) >= 3:
-        temp_output: Path | None = None
+        deterministic_args = [
+            "--project-root", str(state.root),
+            "--model-contract", str(contract_paths["model_contract"]),
+            "--run-manifest", str(state.manifest_path),
+            "--frozen-results", str(contract_paths["frozen_results"]),
+            "--evidence-registry", str(contract_paths["evidence_registry"]),
+            "--paper-plan", str(contract_paths["paper_plan"]),
+            "--abstract", str(role_paths["abstract"]),
+            "--paper", str(role_paths["paper"]),
+            "--conclusion", str(role_paths["conclusion"]),
+            "--profile", "strict" if capabilities.require_strict_math else ("enhanced" if capabilities.require_full_evidence_chain else "baseline"),
+        ]
+        if "writer_package" in role_paths:
+            deterministic_args.extend(["--writer-package", str(role_paths["writer_package"])])
+        if dag_path is not None and dag_path.is_file():
+            deterministic_args.extend(["--artifact-dag", str(dag_path), "--require-canonical-source"])
+        if capabilities.require_full_evidence_chain:
+            deterministic_args.extend(["--require-first-draft-coverage", "--require-math-writing-coverage", "--require-derivation-integrity"])
+        if capabilities.require_scope_contract:
+            deterministic_args.append("--require-scope-contract")
+        if capabilities.require_formula_replay:
+            deterministic_args.append("--require-formula-replay")
+        if capabilities.require_figure_result_lineage:
+            deterministic_args.append("--require-figure-lineage")
+        if capabilities.require_strict_math:
+            deterministic_args.extend([
+                "--require-replay-bindings", "--require-pdf-math-consistency",
+                "--require-objective-contract", "--require-inference-role-consistency",
+            ])
+            if pdf_path is not None and pdf_path.is_file():
+                deterministic_args.extend(["--pdf", str(pdf_path)])
+            if pdf_source_path is not None and pdf_source_path.is_file():
+                deterministic_args.extend(["--pdf-source", str(pdf_source_path)])
+        if capabilities.require_strict_editorial:
+            deterministic_args.append("--style-check")
+        if presentation_path is not None and presentation_path.is_file():
+            deterministic_args.extend(["--presentation-contract", str(presentation_path)])
+        if tex_path is not None and bib_path is not None and tex_path.is_file() and bib_path.is_file():
+            deterministic_args.extend(["--tex", str(tex_path), "--bib", str(bib_path)])
+            if capabilities.require_verified_bibliography:
+                deterministic_args.append("--require-verified-bibliography")
         try:
-            handle, raw_temp = tempfile.mkstemp(prefix="v2-deterministic-qa-", suffix=".json")
-            os.close(handle)
-            Path(raw_temp).unlink(missing_ok=True)
-            temp_output = Path(raw_temp)
-            deterministic_args = [
-                str(SCRIPT_DIR / "run_deterministic_qa.py"),
-                "--project-root", str(state.root),
-                "--model-contract", str(contract_paths["model_contract"]),
-                "--run-manifest", str(state.manifest_path),
-                "--frozen-results", str(contract_paths["frozen_results"]),
-                "--evidence-registry", str(contract_paths["evidence_registry"]),
-                "--paper-plan", str(contract_paths["paper_plan"]),
-                "--abstract", str(role_paths["abstract"]),
-                "--paper", str(role_paths["paper"]),
-                "--conclusion", str(role_paths["conclusion"]),
-                "--output", str(temp_output),
-                "--force",
-                "--profile", "strict" if capabilities.require_strict_math else ("enhanced" if capabilities.require_full_evidence_chain else "baseline"),
-            ]
-            if "writer_package" in role_paths:
-                deterministic_args.extend(["--writer-package", str(role_paths["writer_package"])])
-            if dag_path.is_file():
-                deterministic_args.extend(["--artifact-dag", str(dag_path), "--require-canonical-source"])
-            if capabilities.require_full_evidence_chain:
-                deterministic_args.extend(["--require-first-draft-coverage", "--require-math-writing-coverage", "--require-derivation-integrity"])
-            if capabilities.require_scope_contract:
-                deterministic_args.append("--require-scope-contract")
-            if capabilities.require_formula_replay:
-                deterministic_args.append("--require-formula-replay")
-            if capabilities.require_figure_result_lineage:
-                deterministic_args.append("--require-figure-lineage")
-            if capabilities.require_strict_math:
-                deterministic_args.extend([
-                    "--require-replay-bindings", "--require-pdf-math-consistency",
-                    "--require-objective-contract", "--require-inference-role-consistency",
-                ])
-                if pdf_path is not None and pdf_path.is_file():
-                    deterministic_args.extend(["--pdf", str(pdf_path)])
-                if pdf_source_path is not None and pdf_source_path.is_file():
-                    deterministic_args.extend(["--pdf-source", str(pdf_source_path)])
-            if capabilities.require_strict_editorial:
-                deterministic_args.append("--style-check")
-            if presentation_path is not None and presentation_path.is_file():
-                deterministic_args.extend(["--presentation-contract", str(presentation_path)])
-            if tex_path is not None and bib_path is not None and tex_path.is_file() and bib_path.is_file():
-                deterministic_args.extend(["--tex", str(tex_path), "--bib", str(bib_path)])
-                if capabilities.require_verified_bibliography:
-                    deterministic_args.append("--require-verified-bibliography")
-            _v2_run_checker(
-                state,
-                "run_deterministic_qa",
-                deterministic_args,
-                evidence,
-                errors,
-                report_path=temp_output,
-            )
-        finally:
-            if temp_output is not None:
-                try:
-                    temp_output.unlink(missing_ok=True)
-                except OSError:
-                    pass
-    _v2_dispatch_contracts(state, evidence, errors)
+            from qa.run_deterministic_qa import run_deterministic_qa_in_process  # type: ignore
+        except ImportError:  # pragma: no cover - direct-script import edge
+            from run_deterministic_qa import run_deterministic_qa_in_process  # type: ignore
+        qa_exit_code, qa_report, qa_stdout, qa_stderr = run_deterministic_qa_in_process(
+            deterministic_args,
+            run_check_fn=lambda label, cmd: ctx.run_check(label, cmd, cwd=state.root),
+        )
+        _record_checker_result("run_deterministic_qa", qa_exit_code, qa_report, qa_stdout, qa_stderr, evidence, errors)
+    _v2_dispatch_contracts(state, evidence, errors, context=ctx)
     # Review Execution Plane: W2 consumes real review reports only. The
     # manifest stores no review status, so nothing is self-reported here.
     try:
         from qa.review_evidence import evaluate_w2_review  # type: ignore
-
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
     except ImportError:  # pragma: no cover - direct-script import edge
         from review_evidence import evaluate_w2_review  # type: ignore
 
-        review_summary, review_errors = evaluate_w2_review(state.root, state.preset, run_id=state.run_id)
+    cached_review_summary = ctx.summarize_review(
+        state.root,
+        state.preset,
+        run_id=state.run_id,
+        require_registration=True,
+    )
+    review_summary, review_errors = evaluate_w2_review(
+        state.root,
+        state.preset,
+        run_id=state.run_id,
+        summary=cached_review_summary,
+    )
     errors.extend(review_errors)
     evidence["review"] = review_summary
     _v2_checkpoint_required(state, capabilities, "w2", errors)
-    _v2_run_safety_checker(state, capabilities, evidence, errors)
+    _v2_run_safety_checker(state, capabilities, evidence, errors, context=ctx)
 
-def _v2_gate_s1(state: Any, capabilities: Any, errors: list[str], evidence: dict[str, Any]) -> None:
+def _v2_gate_s1(
+    state: Any,
+    capabilities: Any,
+    errors: list[str],
+    evidence: dict[str, Any],
+    *,
+    context: EvaluationContext | None = None,
+) -> None:
     errors.extend(_v2_profile_errors(state, require_verified=True))
     if state.preset != "submission":
         errors.append("S1 requires preset=submission")
@@ -1035,6 +1240,7 @@ def _v2_gate_s1(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 evidence,
                 errors,
                 report_path=report_path,
+                context=context,
             )
         finally:
             try:
@@ -1052,8 +1258,9 @@ def _v2_gate_s1(state: Any, capabilities: Any, errors: list[str], evidence: dict
                 [str(SCRIPT_DIR / "check_submission_manifest.py"), "--project-root", str(state.root), "--submission-manifest", str(submission_path)],
                 evidence,
                 errors,
+                context=context,
             )
-    _v2_run_safety_checker(state, capabilities, evidence, errors)
+    _v2_run_safety_checker(state, capabilities, evidence, errors, context=context)
     evidence["profile_status"] = state.profile.get("status")
 
 _V2_GATE_BRANCHES = {
@@ -1066,7 +1273,13 @@ _V2_GATE_BRANCHES = {
 }
 
 
-def _v2_gate(state: Any, gate: str) -> tuple[bool, list[str], list[str], dict[str, Any]]:
+def _v2_gate(
+    state: Any,
+    gate: str,
+    *,
+    context: EvaluationContext | None = None,
+) -> tuple[bool, list[str], list[str], dict[str, Any]]:
+    ctx = context if context is not None else EvaluationContext()
     errors: list[str] = []
     warnings: list[str] = []
     evidence: dict[str, Any] = {"manifest": rel_path(state.manifest_path, state.root), "profile": rel_path(state.profile_path, state.root)}
@@ -1074,5 +1287,5 @@ def _v2_gate(state: Any, gate: str) -> tuple[bool, list[str], list[str], dict[st
     if branch is None:
         errors.append(f"unsupported v2 gate: {gate}")
     else:
-        branch(state, state.capabilities, errors, evidence)
+        branch(state, state.capabilities, errors, evidence, context=ctx)
     return not errors, errors, warnings, evidence
