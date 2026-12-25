@@ -199,6 +199,16 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_help_text_matches_unset_allowlist_behavior(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "dashboard" / "server.py"), "--help"],
+            text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("DASHBOARD_ALLOWED_ROOTS", result.stdout)
+        self.assertNotIn("serve nothing", result.stdout.lower())
+        self.assertIn("--project", result.stdout)
+
     def test_cli_rejects_missing_or_non_directory_project(self) -> None:
         missing = Path(self.temp.name) / "does-not-exist"
         file_path = Path(self.temp.name) / "not-a-dir.txt"

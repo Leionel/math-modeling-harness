@@ -28,11 +28,11 @@ integration/dsh/
 运行时位置是 `%DSH_HOME%\.agent-presets\math-modeling\`（默认即
 `C:\Users\<you>\.dsh\.agent-presets\math-modeling\`），不进 Git。
 
-```powershell
-$src = "D:/Projects/随便做做/math-modeling-skill-sion/integration/dsh/preset/math-modeling"
-$dst = Join-Path $env:DSH_HOME ".agent-presets/math-modeling"   # DSH_HOME 缺省为 ~/.dsh
-New-Item -ItemType Directory -Force -Path $dst | Out-Null
-Copy-Item -Force (Join-Path $src "*") $dst
+```bash
+cd "<HARNESS_ROOT>"
+DST="${DSH_HOME:-$HOME/.dsh}/.agent-presets/math-modeling"
+mkdir -p "$DST"
+cp -f integration/dsh/preset/math-modeling/* "$DST/"
 ```
 
 **复制后必须核对 `agent.cordis.yml` 的 `mcp-math-harness` 行**：

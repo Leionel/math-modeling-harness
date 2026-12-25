@@ -12,8 +12,9 @@ Run it against a demo project::
 
     python dashboard/server.py --project tmp/demo-run --port 8765
 
-``DASHBOARD_ALLOWED_ROOTS`` (os.pathsep-separated) gates which project roots may
-be served; unset means serve nothing.
+``DASHBOARD_ALLOWED_ROOTS`` (os.pathsep-separated) is an optional startup
+allowlist of project roots that may be served; leaving it unset serves the
+explicit ``--project`` root.
 """
 
 from __future__ import annotations
