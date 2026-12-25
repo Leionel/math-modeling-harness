@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -136,7 +137,7 @@ def evaluate_experiment(
     return errors, warnings
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--experiment", required=True)
     parser.add_argument("--run-id")
@@ -145,7 +146,7 @@ def main() -> int:
     parser.add_argument("--require-execution-receipts", action="store_true")
     parser.add_argument("--model-contract")
     parser.add_argument("--require-parameter-binding", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.project_root).resolve()
     experiment_path = resolve_path(args.experiment, root).resolve()
     errors: list[str] = []

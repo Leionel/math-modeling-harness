@@ -136,11 +136,6 @@ def evaluate_required_answer_coverage(
     questions = _question_rows(model_contract)
     models = _model_rows(model_contract)
     results = [row for row in frozen_results.get("results", []) if isinstance(row, dict)]
-    result_by_id = {
-        row.get("result_id"): row
-        for row in results
-        if isinstance(row.get("result_id"), str)
-    }
     abstract_rows = [row for row in paper_plan.get("abstract_results", []) if isinstance(row, dict)]
     abstract_by_result = {
         row.get("result_id"): row

@@ -114,10 +114,6 @@ def _all_resource_files(root: Path) -> list[str]:
     return files
 
 
-def _allowed_files(files: list[str]) -> list[str]:
-    return [path for path in files if _matches(path, ALLOWED_PATTERNS)]
-
-
 def _archive_resource_files(names: set[str]) -> list[str]:
     return sorted(
         _normalise(name)
