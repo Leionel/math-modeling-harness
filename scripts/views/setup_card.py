@@ -122,7 +122,21 @@ def render_setup_card(card: Mapping[str, Any]) -> str:
         "",
     ]
     lines.extend(f"{index}. {action}" for index, action in enumerate(card.get("planned_actions", []), start=1))
-    lines.extend(["", f"_Boundary: {card.get('boundary')}_", ""])
+    lines.extend([
+        "",
+        "## MCP client quickstart",
+        "",
+        "Print a ready-to-use MCP configuration for Claude Code, Cursor, or Codex (read-only by default):",
+        "",
+        "```bash",
+        f"harness mcp config --client claude --project {card.get('project_root')}",
+        "```",
+        "",
+        "Replace `claude` with `cursor` or `codex` as needed.",
+        "",
+        f"_Boundary: {card.get('boundary')}_",
+        "",
+    ])
     return "\n".join(lines)
 
 

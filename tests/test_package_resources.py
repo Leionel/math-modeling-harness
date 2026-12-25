@@ -35,6 +35,16 @@ class CheckoutModeTest(unittest.TestCase):
         self.assertGreater(payload["resources"]["agents"]["files"], 0)
         self.assertGreater(payload["resources"]["schemas"]["files"], 0)
 
+    def test_pyproject_declares_dashboard_package_data_and_sci_extras(self) -> None:
+        pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('"dashboard*"', pyproject_text)
+        self.assertIn('"dashboard" = ["*.html", "*.js"]', pyproject_text)
+        self.assertIn("[project.optional-dependencies]", pyproject_text)
+        for pkg in ("numpy", "pandas", "scipy", "matplotlib", "networkx"):
+            self.assertIn(pkg, pyproject_text)
+        for asset in ("dashboard/server.py", "dashboard/index.html", "dashboard/outcomes.js"):
+            self.assertTrue((ROOT / asset).is_file(), asset)
+
 
 class WheelModeTest(unittest.TestCase):
     def _make_repo(self, root: Path) -> list[str]:

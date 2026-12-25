@@ -166,7 +166,7 @@ class GuidedInitAndHelpTest(unittest.TestCase):
         self.assertIn("harness submit check", _next_action("s1", [], []))
         self.assertIn("harness freeze --kind submission", _next_action("f1", [], []))
 
-    def test_help_groups_core_commands_first_and_keeps_all_32_invocable(self) -> None:
+    def test_help_groups_core_commands_first_and_keeps_all_34_invocable(self) -> None:
         help_res = self.run_cli("--help")
         self.assertEqual(help_res.returncode, 0, help_res.stdout + help_res.stderr)
         out = help_res.stdout
@@ -180,12 +180,12 @@ class GuidedInitAndHelpTest(unittest.TestCase):
         positions = [core_section.index(f"    {cmd} ") for cmd in core_order]
         self.assertEqual(positions, sorted(positions))
 
-        # Verify parser still registers all 32 subcommands in a single _SubParsersAction.
+        # Verify parser still registers all 34 subcommands in a single _SubParsersAction.
         parser = harness.build_parser()
         subparser_actions = [a for a in parser._actions if isinstance(a, _SubParsersAction)]
         self.assertEqual(len(subparser_actions), 1)
         all_commands = sorted(subparser_actions[0].choices)
-        self.assertEqual(len(all_commands), 32)
+        self.assertEqual(len(all_commands), 34)
         for cmd in all_commands:
             self.assertIn(f"    {cmd}", out)
             sub_help = self.run_cli(cmd, "--help")

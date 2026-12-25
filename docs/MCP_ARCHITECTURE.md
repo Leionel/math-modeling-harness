@@ -7,9 +7,9 @@ this Harness, and what it can and cannot do through that door.
 External agent
       │  JSON-RPC 2.0 over stdio (newline delimited)
       ▼
-scripts/mcp_server.py          transport + authority
+scripts/mcp_server.py          transport + authority (`harness mcp serve`)
       │  • per-call project_root
-      │  • MATH_HARNESS_ALLOWED_ROOTS (fail closed)
+      │  • --allowed-root / MATH_HARNESS_ALLOWED_ROOTS (fail closed)
       │  • path containment, cwd pinning, 55 s timeout, redaction
       ▼
 scripts/mcp_tools/             the tool answers
@@ -81,11 +81,45 @@ name does not change what it is. Provenance is a by-product of producing:
 Agents *propose* by writing author-plane files; only producer commands create
 execution facts, and only the Gate engine decides whether they are enough.
 
+## Client configuration
+
+Generate a ready-to-use configuration snippet for your project root (prints to stdout by default; pass `--write` to merge into the project's config file without overwriting unrelated entries):
+
+```bash
+harness mcp config --client claude --project /path/to/project
+harness mcp config --client cursor --project /path/to/project
+harness mcp config --client codex  --project /path/to/project
+```
+
+**Claude Code** (`.mcp.json`) and **Cursor** (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "math_harness": {
+      "command": "harness",
+      "args": ["mcp", "serve", "--allowed-root", "/path/to/project"]
+    }
+  }
+}
+```
+
+**Codex** (`.codex/config.toml`):
+
+```toml
+[mcp_servers.math_harness]
+command = "harness"
+args = ["mcp", "serve", "--allowed-root", "/path/to/project"]
+```
+
+Repeat `--allowed-root` to authorize multiple directories, or set `MATH_HARNESS_ALLOWED_ROOTS` (`os.pathsep`-separated). Both sources are merged and canonicalized; if both are empty, the server denies every call (fail-closed).
+
 ## Authority model
 
 - Every call carries an explicit `project_root`. The server never assumes its
   working directory is the project.
-- `MATH_HARNESS_ALLOWED_ROOTS` unset or empty denies **everything**.
+- Neither `--allowed-root` nor `MATH_HARNESS_ALLOWED_ROOTS` configured denies
+  **everything**.
 - A checker `FAIL` is returned as a normal result: `isError` marks transport
   failures only, never a negative verdict. An agent cannot read "the call
   succeeded" as "the Gate passed".

@@ -10,12 +10,21 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6", "jsonschema>=4"]
 
+[project.optional-dependencies]
+sci = [
+  "numpy>=1.24,<3.0",
+  "pandas>=2.0,<4.0",
+  "scipy>=1.10,<2.0",
+  "matplotlib>=3.7,<4.0",
+  "networkx>=3.0,<4.0",
+]
+
 [project.scripts]
 harness = "scripts.harness:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["scripts*", "schemas*", "references*", "competition_profiles*", "assets*", "agents"]
+include = ["scripts*", "dashboard*", "schemas*", "references*", "competition_profiles*", "assets*", "agents"]
 exclude = ["references.precedents.local-sources*", "assets.figure-gallery*"]
 namespaces = true
 
@@ -23,6 +32,7 @@ namespaces = true
 include-package-data = false
 
 [tool.setuptools.package-data]
+"dashboard" = ["*.html", "*.js"]
 "schemas" = ["*.json"]
 "scripts.verifiers" = ["declarations/*.yaml"]
 "scripts.capability_composition" = ["declarations/*.yaml", "compositions.yaml"]

@@ -27,7 +27,9 @@ class P1CViewsAndBoundaryTest(unittest.TestCase):
             self.assertTrue(card["requires_user_confirmation"])
             self.assertEqual(card["execution_policy"], "draft_only")
             self.assertTrue((project / ".harness" / "views" / "SETUP_CARD.md").is_file())
-            self.assertIn("DRAFT ONLY", (project / ".harness" / "views" / "SETUP_CARD.md").read_text(encoding="utf-8"))
+            card_text = (project / ".harness" / "views" / "SETUP_CARD.md").read_text(encoding="utf-8")
+            self.assertIn("DRAFT ONLY", card_text)
+            self.assertIn("harness mcp config", card_text)
 
     def test_failures_summary_is_a_derived_repair_view(self) -> None:
         summary = _failures_summary(

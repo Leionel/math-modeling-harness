@@ -440,3 +440,196 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+
+class AllowedRootFlagAndCliTest(unittest.TestCase):
+    """CLI --allowed-root merging, harness mcp serve, and harness mcp config."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="mcp-cli-")
+        self.base = Path(self.temp.name)
+        self.project_a = self.base / "proj-a"
+        self.project_b = self.base / "proj-b"
+        self.outside = self.base / "outside"
+        for folder in (self.project_a, self.project_b, self.outside):
+            folder.mkdir()
+        init = subprocess.run(
+            [sys.executable, str(CLI), "init", "--project", str(self.project_a), "--competition", "cumcm", "--preset", "sprint", "--json"],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stdout + init.stderr)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_allowed_roots_merges_env_and_extra_roots_without_duplicates(self) -> None:
+        merged = mcp_server.allowed_roots(
+            {mcp_server.ALLOWED_ROOTS_ENV: str(self.project_a)},
+            extra_roots=[str(self.project_b), str(self.project_a), "   "],
+        )
+        self.assertEqual(merged, [self.project_a.resolve(), self.project_b.resolve()])
+        self.assertEqual(
+            mcp_server.ensure_allowed(self.project_b, {}, extra_roots=[self.project_b]),
+            self.project_b.resolve(),
+        )
+        with self.assertRaises(mcp_server.ToolCallError) as caught:
+            mcp_server.ensure_allowed(self.project_a, {}, extra_roots=["", "  "])
+        self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, str(caught.exception))
+
+    def _spawn_harness_mcp_serve(self, extra_args: list[str], env_roots: str | None = None) -> subprocess.Popen:
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env.pop(mcp_server.ALLOWED_ROOTS_ENV, None)
+        if env_roots is not None:
+            env[mcp_server.ALLOWED_ROOTS_ENV] = env_roots
+        return subprocess.Popen(
+            [sys.executable, str(CLI), "mcp", "serve", *extra_args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=str(ROOT),
+            env=env,
+        )
+
+    def _rpc(self, proc: subprocess.Popen, payload: dict) -> dict:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        self.assertTrue(line, "server closed stdio without answering")
+        return json.loads(line.decode("utf-8"))
+
+    def test_harness_mcp_serve_with_allowed_root_accepts_inside_and_rejects_outside(self) -> None:
+        proc = self._spawn_harness_mcp_serve(["--allowed-root", str(self.project_a)])
+        try:
+            init_resp = self._rpc(proc, {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": mcp_server.PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}},
+            })
+            self.assertEqual(init_resp["result"]["serverInfo"]["name"], mcp_server.SERVER_NAME)
+
+            ok_resp = self._rpc(proc, {
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "research_status", "arguments": {"project_root": str(self.project_a)}},
+            })
+            self.assertFalse(ok_resp["result"].get("isError", False), ok_resp)
+            self.assertEqual(ok_resp["result"]["structuredContent"]["exit_code"], 0)
+
+            denied_resp = self._rpc(proc, {
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "research_status", "arguments": {"project_root": str(self.outside)}},
+            })
+            self.assertTrue(denied_resp["result"].get("isError"), denied_resp)
+            self.assertIn("outside the allowed roots", denied_resp["result"]["content"][0]["text"])
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            proc.wait(timeout=10)
+            if proc.stdout and not proc.stdout.closed:
+                proc.stdout.close()
+
+    def test_harness_mcp_serve_without_roots_fails_closed(self) -> None:
+        proc = self._spawn_harness_mcp_serve([])
+        try:
+            resp = self._rpc(proc, {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "research_status", "arguments": {"project_root": str(self.project_a)}},
+            })
+            self.assertTrue(resp["result"].get("isError"), resp)
+            text = resp["result"]["content"][0]["text"]
+            self.assertIn("fail-closed", text)
+            self.assertIn(mcp_server.ALLOWED_ROOTS_ENV, text)
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            proc.wait(timeout=10)
+            if proc.stdout and not proc.stdout.closed:
+                proc.stdout.close()
+
+    def test_harness_mcp_config_prints_valid_snippets_for_all_clients_without_writing(self) -> None:
+        resolved = str(self.project_a.resolve())
+        for client in ("claude", "cursor"):
+            with self.subTest(client=client):
+                res = subprocess.run(
+                    [sys.executable, str(CLI), "mcp", "config", "--client", client, "--project", str(self.project_a)],
+                    cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                parsed = json.loads(res.stdout)
+                entry = parsed["mcpServers"]["math_harness"]
+                self.assertEqual(entry["command"], "harness")
+                self.assertEqual(entry["args"], ["mcp", "serve", "--allowed-root", resolved])
+        self.assertFalse((self.project_a / ".mcp.json").exists())
+        self.assertFalse((self.project_a / ".cursor" / "mcp.json").exists())
+
+        codex = subprocess.run(
+            [
+                sys.executable, str(CLI), "mcp", "config",
+                "--client", "codex", "--project", str(self.project_a), "--agent-role", "reviewer",
+            ],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(codex.returncode, 0, codex.stdout + codex.stderr)
+        self.assertIn("[mcp_servers.math_harness]", codex.stdout)
+        self.assertIn('command = "harness"', codex.stdout)
+        self.assertIn("--agent-role", codex.stdout)
+        self.assertFalse((self.project_a / ".codex" / "config.toml").exists())
+        if sys.version_info >= (3, 11):
+            import tomllib  # noqa: PLC0415
+
+            parsed_toml = tomllib.loads(codex.stdout)
+            entry = parsed_toml["mcp_servers"]["math_harness"]
+            self.assertEqual(entry["command"], "harness")
+            self.assertEqual(entry["args"], ["mcp", "serve", "--allowed-root", resolved, "--agent-role", "reviewer"])
+
+        as_json = subprocess.run(
+            [sys.executable, str(CLI), "mcp", "config", "--client", "claude", "--project", str(self.project_a), "--json"],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(as_json.returncode, 0, as_json.stdout + as_json.stderr)
+        payload = json.loads(as_json.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["written"])
+        self.assertEqual(payload["project_root"], resolved)
+
+    def test_harness_mcp_config_write_preserves_unrelated_entries(self) -> None:
+        claude_path = self.project_a / ".mcp.json"
+        claude_path.write_text(
+            json.dumps({"otherKey": True, "mcpServers": {"existing": {"command": "echo", "args": ["hi"]}}}),
+            encoding="utf-8",
+        )
+        res_json = subprocess.run(
+            [sys.executable, str(CLI), "mcp", "config", "--client", "claude", "--project", str(self.project_a), "--write", "--json"],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(res_json.returncode, 0, res_json.stdout + res_json.stderr)
+        self.assertTrue(json.loads(res_json.stdout)["written"])
+        merged_json = json.loads(claude_path.read_text(encoding="utf-8"))
+        self.assertTrue(merged_json["otherKey"])
+        self.assertEqual(merged_json["mcpServers"]["existing"], {"command": "echo", "args": ["hi"]})
+        self.assertEqual(merged_json["mcpServers"]["math_harness"]["command"], "harness")
+
+        codex_path = self.project_a / ".codex" / "config.toml"
+        codex_path.parent.mkdir(parents=True, exist_ok=True)
+        codex_path.write_text(
+            'model = "o3"\n\n[mcp_servers.math_harness]\ncommand = "old"\nargs = []\n\n[mcp_servers.other]\ncommand = "keep"\n',
+            encoding="utf-8",
+        )
+        res_toml = subprocess.run(
+            [sys.executable, str(CLI), "mcp", "config", "--client", "codex", "--project", str(self.project_a), "--write"],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(res_toml.returncode, 0, res_toml.stdout + res_toml.stderr)
+        merged_toml_text = codex_path.read_text(encoding="utf-8")
+        self.assertIn('model = "o3"', merged_toml_text)
+        self.assertIn('[mcp_servers.other]\ncommand = "keep"', merged_toml_text)
+        self.assertIn('command = "harness"', merged_toml_text)
+        self.assertNotIn('command = "old"', merged_toml_text)
+        if sys.version_info >= (3, 11):
+            import tomllib  # noqa: PLC0415
+
+            parsed = tomllib.loads(merged_toml_text)
+            self.assertEqual(parsed["model"], "o3")
+            self.assertEqual(parsed["mcp_servers"]["other"]["command"], "keep")
+            self.assertEqual(parsed["mcp_servers"]["math_harness"]["command"], "harness")
+
