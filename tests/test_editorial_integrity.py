@@ -325,6 +325,110 @@ class EditorialIntegrityTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("escapes source root", result.stdout)
 
+    def test_safe_build_rejects_symlinks_without_copying_canary(self) -> None:
+        scripts_dir = ROOT / "scripts"
+        sys.path.insert(0, str(scripts_dir))
+        try:
+            from latex.safe_build import copy_project, scan_sources, tree_hash
+
+            with tempfile.TemporaryDirectory(prefix="math-tex-symlink-") as temp:
+                base = Path(temp)
+                canary = base / "outside_tex_canary.txt"
+                canary.write_text("CANARY_OUTSIDE_TEX_ROOT\n", encoding="utf-8")
+                outside_dir = base / "outside_dir"
+                outside_dir.mkdir()
+                (outside_dir / "secret.tex").write_text("SECRET\n", encoding="utf-8")
+
+                # 1. File symlink pointing outside source root
+                project = base / "project_file_link"
+                paper = project / "paper"
+                paper.mkdir(parents=True)
+                (paper / "main.tex").write_text(r"\documentclass{article}\begin{document}ok\end{document}", encoding="utf-8")
+                (paper / "leak.tex").symlink_to(Path("..") / ".." / "outside_tex_canary.txt")
+
+                result = self.run_script(
+                    "latex/safe_build.py", "--project-root", str(project), "--source-root", "paper",
+                    "--entrypoint", "main.tex", "--output", "out.pdf", "--receipt", "build_receipt.json",
+                    "--integrity-mode", "dev", "--force",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                payload = json.loads(result.stdout)
+                self.assertFalse(payload["ok"])
+                self.assertTrue(any("symlink" in err for err in payload["errors"]), payload)
+                self.assertFalse((project / "build_receipt.json").exists())
+
+                isolated = base / "isolated_file_link"
+                with self.assertRaises(ValueError):
+                    copy_project(paper, isolated)
+                self.assertFalse((isolated / "leak.tex").exists())
+                with self.assertRaises(ValueError):
+                    tree_hash(paper)
+
+                # 2. Directory symlink pointing outside source root
+                project_dir = base / "project_dir_link"
+                paper_dir = project_dir / "paper"
+                paper_dir.mkdir(parents=True)
+                (paper_dir / "main.tex").write_text(r"\documentclass{article}\begin{document}ok\end{document}", encoding="utf-8")
+                (paper_dir / "linked_dir").symlink_to(outside_dir)
+
+                result_dir = self.run_script(
+                    "latex/safe_build.py", "--project-root", str(project_dir), "--source-root", "paper",
+                    "--entrypoint", "main.tex", "--output", "out.pdf", "--receipt", "build_receipt.json",
+                    "--integrity-mode", "dev", "--force",
+                )
+                self.assertNotEqual(result_dir.returncode, 0)
+                self.assertIn("symlink", result_dir.stdout)
+                with self.assertRaises(ValueError):
+                    copy_project(paper_dir, base / "isolated_dir_link")
+                with self.assertRaises(ValueError):
+                    tree_hash(paper_dir)
+
+                # 3. Symlinked entrypoint (direct and via symlinked subdirectory)
+                project_entry = base / "project_entry_link"
+                paper_entry = project_entry / "paper"
+                paper_entry.mkdir(parents=True)
+                (paper_entry / "main.tex").symlink_to(outside_dir / "secret.tex")
+                result_entry = self.run_script(
+                    "latex/safe_build.py", "--project-root", str(project_entry), "--source-root", "paper",
+                    "--entrypoint", "main.tex", "--output", "out.pdf", "--receipt", "build_receipt.json",
+                    "--integrity-mode", "dev", "--force",
+                )
+                self.assertNotEqual(result_entry.returncode, 0)
+                self.assertIn("symlink", result_entry.stdout)
+
+                # 4. Broken symlink and internal relative symlink
+                project_broken = base / "project_broken_link"
+                paper_broken = project_broken / "paper"
+                paper_broken.mkdir(parents=True)
+                (paper_broken / "main.tex").write_text(r"\documentclass{article}\begin{document}ok\end{document}", encoding="utf-8")
+                (paper_broken / "dangling.tex").symlink_to("does_not_exist.tex")
+                self.assertTrue(any("symlink" in err for err in scan_sources(paper_broken)))
+                with self.assertRaises(ValueError):
+                    copy_project(paper_broken, base / "isolated_broken")
+
+                (paper_broken / "dangling.tex").unlink()
+                (paper_broken / "alias.tex").symlink_to("main.tex")
+                self.assertTrue(any("symlink" in err for err in scan_sources(paper_broken)))
+                with self.assertRaises(ValueError):
+                    tree_hash(paper_broken)
+
+                # 5. Legitimate .git and build directories are skipped before scanning internals
+                project_ignored = base / "project_ignored_dirs"
+                paper_ignored = project_ignored / "paper"
+                (paper_ignored / ".git").mkdir(parents=True)
+                (paper_ignored / "build").mkdir(parents=True)
+                (paper_ignored / "main.tex").write_text(r"\documentclass{article}\begin{document}ok\end{document}", encoding="utf-8")
+                (paper_ignored / ".git" / "internal_link").symlink_to(canary)
+                (paper_ignored / "build" / "temp_link").symlink_to(canary)
+                self.assertEqual(scan_sources(paper_ignored), [])
+                isolated_ok = base / "isolated_ignored_ok"
+                copy_project(paper_ignored, isolated_ok)
+                self.assertTrue((isolated_ok / "main.tex").is_file())
+                self.assertFalse((isolated_ok / ".git").exists())
+                self.assertFalse((isolated_ok / "build").exists())
+        finally:
+            sys.path.remove(str(scripts_dir))
+
     def test_safe_build_and_pdf_visual_qa(self) -> None:
         missing = [name for name in ("latexmk", "xelatex", "pdfinfo", "pdftoppm") if shutil.which(name) is None]
         if missing:

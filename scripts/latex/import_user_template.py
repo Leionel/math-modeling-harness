@@ -22,21 +22,30 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import rel_path, resolve_path, sha256_file, write_json  # noqa: E402
-from latex._common import SOURCE_EXTENSIONS, copy_new, latex_escape, tree_hash, write_new  # noqa: E402
+from latex._common import (  # noqa: E402
+    SOURCE_EXTENSIONS,
+    copy_new,
+    ensure_safe_path,
+    iter_safe_entries,
+    latex_escape,
+    tree_hash,
+    write_new,
+)
 
 
 DOCUMENT_CLASS_RE = re.compile(r"\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
 BEGIN_DOCUMENT_RE = re.compile(r"\\begin\s*\{document\}")
 END_DOCUMENT_RE = re.compile(r"\\end\s*\{document\}")
-IGNORED_DIRECTORY_NAMES = {".git", "build", "_build", "__pycache__"}
+IGNORED_DIRECTORY_NAMES = frozenset({".git", "build", "_build", "__pycache__"})
 IGNORED_FILE_SUFFIXES = {".aux", ".bbl", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz", ".toc"}
 
 
 def _relative_source_path(path: Path, root: Path) -> Path:
-    relative = path.relative_to(root)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"template path escapes root: {path}")
-    return relative
+    return ensure_safe_path(path, root, label="template root")
+
+
+def _iter_template_entries(template_root: Path) -> list[tuple[Path, Path]]:
+    return iter_safe_entries(template_root, ignored_dirs=IGNORED_DIRECTORY_NAMES, label="template root")
 
 
 def _is_usable_source(path: Path, relative: Path) -> bool:
@@ -54,13 +63,15 @@ def _find_entrypoint(template_root: Path, explicit: str | None) -> Path:
         if relative.is_absolute() or ".." in relative.parts or relative.suffix.casefold() != ".tex":
             raise ValueError("--entrypoint must be a relative .tex path within --template-root")
         candidate = template_root / relative
+        _relative_source_path(candidate, template_root)
         if not candidate.is_file():
             raise ValueError(f"template entrypoint does not exist: {relative.as_posix()}")
         return candidate
 
     candidates = []
-    for path in template_root.rglob("*.tex"):
-        relative = _relative_source_path(path, template_root)
+    for path, relative in _iter_template_entries(template_root):
+        if not path.is_file() or path.suffix.casefold() != ".tex":
+            continue
         if not _is_usable_source(path, relative):
             continue
         text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -178,10 +189,12 @@ def _body_tex(family: str) -> str:
 
 
 def _copy_template_tree(template_root: Path, destination: Path, entrypoint_relative: Path, *, force: bool) -> tuple[dict[str, str], list[str]]:
+    entries = _iter_template_entries(template_root)
     asset_hashes: dict[str, str] = {}
     copied: list[str] = []
-    for path in sorted(item for item in template_root.rglob("*") if item.is_file()):
-        relative = _relative_source_path(path, template_root)
+    for path, relative in entries:
+        if not path.is_file():
+            continue
         if not _is_usable_source(path, relative):
             continue
         copy_new(path, destination / relative, force=force)
@@ -243,8 +256,8 @@ def main() -> int:
         adapted_text, warnings = _adapt_preamble(original_text, args.family)
         adapted_text = _replace_document_body(adapted_text)
 
-        destination.mkdir(parents=True, exist_ok=True)
         asset_hashes, copied_files = _copy_template_tree(template_root, destination, entrypoint_relative, force=args.force)
+        destination.mkdir(parents=True, exist_ok=True)
         write_new(destination / entrypoint_relative, adapted_text, force=True)
         write_new(destination / "harness" / "metadata.tex", _metadata_tex(args), force=args.force)
         write_new(destination / "harness" / "body.tex", _body_tex(args.family), force=args.force)
@@ -283,7 +296,12 @@ def main() -> int:
             },
             "template_snapshot": {
                 "source_file_count": len(copied_files),
-                "source_tree_sha256": tree_hash(template_root, include=_is_usable_source),
+                "source_tree_sha256": tree_hash(
+                    template_root,
+                    include=_is_usable_source,
+                    ignored_dirs=IGNORED_DIRECTORY_NAMES,
+                    label="template root",
+                ),
                 "asset_hashes": asset_hashes,
             },
         }

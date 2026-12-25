@@ -52,18 +52,55 @@ def copy_new(source: Path, target: Path, *, force: bool) -> None:
     shutil.copy2(source, target)
 
 
+def ensure_safe_path(path: Path, root: Path, *, label: str = "root") -> Path:
+    relative = path.relative_to(root)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"path escapes {label}: {path}")
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"symlink is not allowed in {label}: {relative.as_posix()}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"path escapes {label}: {relative.as_posix()}")
+    return relative
+
+
+def iter_safe_entries(
+    root: Path,
+    *,
+    ignored_dirs: frozenset[str] = frozenset({".git"}),
+    label: str = "root",
+) -> list[tuple[Path, Path]]:
+    entries: list[tuple[Path, Path]] = []
+    stack = [root]
+    while stack:
+        directory = stack.pop()
+        for entry in sorted(directory.iterdir()):
+            relative = ensure_safe_path(entry, root, label=label)
+            if entry.is_dir():
+                if entry.name in ignored_dirs:
+                    continue
+                entries.append((entry, relative))
+                stack.append(entry)
+            else:
+                entries.append((entry, relative))
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
 def tree_hash(
     root: Path,
     *,
     include: Callable[[Path, Path], bool] | None = None,
+    ignored_dirs: frozenset[str] = frozenset({".git"}),
+    label: str = "root",
 ) -> str:
     digest = hashlib.sha256()
-    for path in sorted(item for item in root.rglob("*") if item.is_file()):
-        relative = path.relative_to(root)
-        if include is None:
-            if ".git" in relative.parts:
-                continue
-        elif not include(path, relative):
+    for path, relative in iter_safe_entries(root, ignored_dirs=ignored_dirs, label=label):
+        if not path.is_file():
+            continue
+        if include is not None and not include(path, relative):
             continue
         encoded = relative.as_posix().encode("utf-8")
         digest.update(len(encoded).to_bytes(4, "big"))
