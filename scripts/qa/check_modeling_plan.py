@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -567,7 +568,7 @@ def evaluate_modeling_plan(
     return errors, warnings, coverage
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--evidence-registry", required=True)
@@ -593,7 +594,7 @@ def main() -> int:
         action="store_true",
         help="Require each modeled question to declare a structured required_answer before M1.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     contract_path = resolve_path(args.model_contract, root).resolve()
