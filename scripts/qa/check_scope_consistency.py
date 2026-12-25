@@ -21,7 +21,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import load_structured, rel_path, resolve_path  # noqa: E402
+from _common import rel_path, resolve_path  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 
 
