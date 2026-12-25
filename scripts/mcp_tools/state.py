@@ -19,11 +19,12 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from gate_order import GATE_ORDER as _GATE_ORDER  # noqa: E402
+from runtime import read_api as _read_api  # noqa: E402
 from workflow_sources import action_details  # noqa: E402
 
 
 def _harness_json(module: Mapping[str, Any], argv: list[str], root: Path) -> tuple[dict[str, Any], int]:
-    """Reuse the server's child-process seam so timeouts and redaction stay one place."""
+    """Reuse the server's child-process seam when a caller explicitly injects only run_harness."""
 
     exit_code, stdout, _stderr = module["run_harness"]([sys.executable, *argv], root)
     try:
@@ -35,12 +36,28 @@ def _harness_json(module: Mapping[str, Any], argv: list[str], root: Path) -> tup
     return payload, exit_code
 
 
+def _resolve_read_api(module: Mapping[str, Any]) -> Any:
+    if "read_api" in module:
+        return module["read_api"]
+    if "run_harness" in module:
+        return None
+    return _read_api
+
+
 def get_run_state(root: Path, arguments: Mapping[str, Any], module: Mapping[str, Any]) -> dict[str, Any]:
     """Project the recomputed run state into the shape an agent plans with."""
 
-    payload, exit_code = _harness_json(module, [
-        str(module["HARNESS_CLI"]), "status", "--project", str(root), "--json",
-    ], root)
+    api = _resolve_read_api(module)
+    if api is not None:
+        try:
+            view = api.get_state(root)
+            payload, exit_code = view.payload, view.exit_code
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            payload, exit_code = {"ok": False, "errors": [str(exc)]}, 2
+    else:
+        payload, exit_code = _harness_json(module, [
+            str(module["HARNESS_CLI"]), "status", "--project", str(root), "--json",
+        ], root)
     blocked = payload.get("first_blocked_gate")
     gates = payload.get("gates") or {}
     blockers = [
@@ -102,13 +119,22 @@ def check_gate(root: Path, arguments: Mapping[str, Any], module: Mapping[str, An
     """Answer the only question an agent should ask before advancing."""
 
     gate = str(arguments.get("gate") or "")
-    argv = [
-        str(module["HARNESS_CLI"]), "check", gate.upper(),
-        "--project", str(root), "--json",
-    ]
-    if arguments.get("strict") is True:
-        argv.append("--strict")
-    payload, exit_code = _harness_json(module, argv, root)
+    strict = arguments.get("strict") is True
+    api = _resolve_read_api(module)
+    if api is not None:
+        try:
+            view = api.check_gate(root, gate, strict=strict)
+            payload, exit_code = view.payload, view.exit_code
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            payload, exit_code = {"ok": False, "errors": [str(exc)]}, 2
+    else:
+        argv = [
+            str(module["HARNESS_CLI"]), "check", gate.upper(),
+            "--project", str(root), "--json",
+        ]
+        if strict:
+            argv.append("--strict")
+        payload, exit_code = _harness_json(module, argv, root)
     errors = [str(row) for row in payload.get("errors") or []]
     return {
         "gate": gate,

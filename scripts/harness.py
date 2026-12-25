@@ -11,58 +11,22 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
-sys.path.insert(0, str(SCRIPT_DIR))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common import child_env, exclusive_path_lock, load_structured, rel_path, resolve_ai_usage_state, resolve_path, sha256_file, write_json_atomic  # noqa: E402
-import bench_run  # noqa: E402
-import capability_composition  # noqa: E402
-import checkpoints  # noqa: E402
-import human_checkpoints  # noqa: E402
-import operator_mode  # noqa: E402
-import run_diff  # noqa: E402
-from runtime import backend as runtime_backend  # noqa: E402
-from figures.tool_router import route_figure  # noqa: E402
-from figures.pptx_router import stage_pptx_reference  # noqa: E402
-from figures.illustration_execution import build_image_generation_request, collect_illustration_output  # noqa: E402
-from human_surface import (  # noqa: E402
-    authoring_context,
-    compile_figure_diagram_spec,
-    compile_model_contract,
-    compile_paper_plan,
-    compile_research_basis,
-    compile_solution_implementation_map,
-    check_authoring_freshness,
-    ensure_figure_brief,
-    ensure_human_surface,
-    ensure_section,
-    migrate_authoring_sources,
-)
-from profiles.normalization import canonicalize_competition_profile, resolve_profile  # noqa: E402
-from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
-from project_layout import StateLayoutError, active_state_layout, existing_control_paths, resolve_manifest_path  # noqa: E402
-from state_layout_migration import migrate_flat_control_state_to_hidden  # noqa: E402
-from views.implementation_tasks import compile_implementation_tasks  # noqa: E402
-from views.writing_spine import compile_section_brief, compile_writing_spine  # noqa: E402
-from views.setup_card import build_setup_card  # noqa: E402
-from precedents.select_reference_cards import select_cards  # noqa: E402
-from qa.plan_selective_rerun import plan_selective_rerun  # noqa: E402
-from qa.paper_audit import audit_paper  # noqa: E402
-from doctor_core import STAGES as DOCTOR_STAGES, evaluate_capabilities, format_capability_report  # noqa: E402
-from starter_templates import STARTER_TEMPLATES, apply_starter_template, check_starter_conflicts  # noqa: E402
-from views.question_workbench import question_workbench  # noqa: E402
 from gate_order import GATE_ORDER  # noqa: E402
 
 
+DOCTOR_STAGES = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
 PRESETS = ("sprint", "research", "submission")
+STARTER_TEMPLATES = ("minimal",)
 
 
 def _json(value: Any) -> str:
@@ -95,6 +59,8 @@ def _project(args: argparse.Namespace) -> Path:
 
 
 def _manifest_path(root: Path, raw: str | None = None) -> Path:
+    from project_layout import resolve_manifest_path  # noqa: PLC0415
+
     return resolve_manifest_path(root, raw)
 
 
@@ -195,6 +161,8 @@ def _seed_path(selector: str) -> Path | None:
 
 
 def _competition_seed(selector: str) -> tuple[dict[str, Any], str]:
+    from _common import rel_path  # noqa: PLC0415
+
     path = _seed_path(selector)
     if path is not None:
         seed = _load_yaml(path)
@@ -214,6 +182,8 @@ def _competition_seed(selector: str) -> tuple[dict[str, Any], str]:
 
 
 def _init_profile(selector: str) -> tuple[dict[str, Any], str]:
+    from profiles.normalization import canonicalize_competition_profile  # noqa: PLC0415
+
     legacy_seed, source = _competition_seed(selector)
     profile, notes = canonicalize_competition_profile(legacy_seed, mode="pre_contest")
     # A maintainer YAML is a starting point, never an official rule snapshot.
@@ -228,6 +198,14 @@ def _init_profile(selector: str) -> tuple[dict[str, Any], str]:
 
 
 def _init(args: argparse.Namespace) -> int:
+    import uuid  # noqa: PLC0415
+
+    from _common import rel_path  # noqa: PLC0415
+    from human_surface import ensure_human_surface  # noqa: PLC0415
+    from profiles.normalization import resolve_profile  # noqa: PLC0415
+    from project_layout import StateLayoutError, active_state_layout, existing_control_paths  # noqa: PLC0415
+    from starter_templates import apply_starter_template, check_starter_conflicts  # noqa: PLC0415
+
     root = _project(args)
     try:
         active_state_layout(root)
@@ -361,17 +339,30 @@ def _init(args: argparse.Namespace) -> int:
 
 
 def _dispatch(command: list[str], root: Path) -> int:
+    import subprocess  # noqa: PLC0415
+
+    from _common import child_env  # noqa: PLC0415
+
     # Keep child stdout/stderr and exit code transparent: the CLI is not a
     # wrapper around Gate policy and does not reinterpret checker results.
     return subprocess.run(command, cwd=str(root), env=child_env(), check=False).returncode
 
 
 def _check(args: argparse.Namespace, gate: str | None = None) -> int:
+    from _common import load_structured  # noqa: PLC0415
+    from runtime import read_api  # noqa: PLC0415
+
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
+    manifest_value: Any = None
+    if manifest.is_file():
+        try:
+            manifest_value = load_structured(manifest)
+        except (OSError, ValueError, TypeError):
+            manifest_value = None
     requested_preset = getattr(args, "requested_preset", None)
     if requested_preset is not None:
-        value = load_structured(manifest)
+        value = load_structured(manifest) if manifest_value is None else manifest_value
         if not isinstance(value, Mapping):
             raise ValueError("run manifest must be an object")
         actual_preset = value.get("preset") if value.get("schema_version") == "2.0" else value.get("integrity_mode")
@@ -381,10 +372,16 @@ def _check(args: argparse.Namespace, gate: str | None = None) -> int:
                 "do not override Gate policy at check time"
             )
     selected = (gate or args.gate).lower()
-    command = [sys.executable, str(SCRIPT_DIR / "qa" / "check_gates.py"), "--manifest", str(manifest), "--project-root", str(root), "--gate", selected]
-    if args.strict:
-        command.append("--strict")
-    return _dispatch(command, root)
+    if isinstance(manifest_value, Mapping) and manifest_value.get("schema_version") != "2.0":
+        from qa import check_gates  # noqa: PLC0415
+
+        argv = ["--manifest", str(manifest), "--project-root", str(root), "--gate", selected]
+        if args.strict:
+            argv.append("--strict")
+        return check_gates.main(argv)
+    view = read_api.check_gate(root, selected, strict=bool(args.strict), manifest_path=manifest)
+    print(json.dumps(view.payload, ensure_ascii=False, indent=2))
+    return view.exit_code
 
 
 def _validate(args: argparse.Namespace) -> int:
@@ -420,6 +417,11 @@ def _review(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    import uuid  # noqa: PLC0415
+
+    from _common import load_structured, rel_path  # noqa: PLC0415
+    from runtime_state import load_runtime_state  # noqa: PLC0415
+
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
     manifest_value = load_structured(manifest) if manifest.is_file() else None
@@ -501,11 +503,15 @@ def _freeze(args: argparse.Namespace) -> int:
 
 
 def _write_manifest_atomic(path: Path, value: Mapping[str, Any]) -> None:
+    from _common import write_json_atomic  # noqa: PLC0415
+
     write_json_atomic(path, value)
 
 
 def _refresh_ai_ledger(root: Path, manifest_path: Path) -> str:
-    from prepare_project import refresh_ai_ledger
+    from _common import rel_path  # noqa: PLC0415
+    from prepare_project import refresh_ai_ledger  # noqa: PLC0415
+    from runtime_state import load_runtime_state  # noqa: PLC0415
 
     state = load_runtime_state(manifest_path, project_root=root, allow_legacy=False)
     ledger_path, _ = refresh_ai_ledger(state)
@@ -513,6 +519,11 @@ def _refresh_ai_ledger(root: Path, manifest_path: Path) -> str:
 
 
 def _ai(args: argparse.Namespace) -> int:
+    import uuid  # noqa: PLC0415
+
+    from _common import exclusive_path_lock, rel_path, resolve_ai_usage_state, resolve_path, sha256_file  # noqa: PLC0415
+    from runtime_state import load_runtime_state  # noqa: PLC0415
+
     root = _project(args)
     manifest_path = _manifest_path(root, args.manifest)
     action = args.ai_action
@@ -623,6 +634,8 @@ def _prepare(args: argparse.Namespace) -> int:
 
 
 def _research(args: argparse.Namespace) -> int:
+    from human_surface import compile_research_basis, ensure_human_surface  # noqa: PLC0415
+
     root = _project(args)
     if args.compile:
         result = compile_research_basis(
@@ -650,6 +663,8 @@ def _research(args: argparse.Namespace) -> int:
 
 
 def _authoring(args: argparse.Namespace) -> int:
+    from human_surface import check_authoring_freshness, migrate_authoring_sources  # noqa: PLC0415
+
     root = _project(args)
     if args.authoring_action == "check":
         report = check_authoring_freshness(root)
@@ -686,6 +701,8 @@ def _authoring(args: argparse.Namespace) -> int:
 
 
 def _precedents(args: argparse.Namespace) -> int:
+    from precedents.select_reference_cards import select_cards  # noqa: PLC0415
+
     result = select_cards(
         competition=args.competition,
         problem_family=args.problem_family,
@@ -710,6 +727,8 @@ def _precedents(args: argparse.Namespace) -> int:
 
 
 def _model(args: argparse.Namespace) -> int:
+    from human_surface import compile_model_contract, ensure_human_surface  # noqa: PLC0415
+
     if args.research_source and not args.compile:
         raise ValueError("--research-source requires --compile")
     root = _project(args)
@@ -751,9 +770,13 @@ def _model(args: argparse.Namespace) -> int:
 
 
 def _solve(args: argparse.Namespace) -> int:
+    from human_surface import compile_solution_implementation_map, ensure_human_surface  # noqa: PLC0415
+
     root = _project(args)
     ensure_human_surface(root)
     if args.rerun_plan:
+        from qa.plan_selective_rerun import plan_selective_rerun  # noqa: PLC0415
+
         if args.compile or args.command or args.tasks:
             raise ValueError("--rerun-plan cannot be combined with --tasks, --compile, or a receipt-captured command")
         if args.output:
@@ -769,6 +792,8 @@ def _solve(args: argparse.Namespace) -> int:
         _emit(result, machine=args.json, human=human)
         return 0 if result.get("ok") else 1
     if args.tasks:
+        from views.implementation_tasks import compile_implementation_tasks  # noqa: PLC0415
+
         if args.compile or args.command:
             raise ValueError("--tasks cannot be combined with --compile or a receipt-captured command")
         if args.output:
@@ -815,6 +840,8 @@ def _solve(args: argparse.Namespace) -> int:
 def _paper(args: argparse.Namespace) -> int:
     root = _project(args)
     if args.paper_action == "audit":
+        from qa.paper_audit import audit_paper  # noqa: PLC0415
+
         result = audit_paper(
             root, tex=args.tex, pdf=args.pdf, log=args.log,
             plan=args.plan, build_receipt=args.build_receipt,
@@ -822,6 +849,8 @@ def _paper(args: argparse.Namespace) -> int:
         human = f"paper audit: {len(result['findings'])} finding(s), {len(result['skipped_checks'])} skipped check(s); no Gate state changed"
         _emit(result, machine=args.json, human=human)
         return 0 if result["ok"] else 1
+    from human_surface import authoring_context, compile_paper_plan, ensure_human_surface, ensure_section  # noqa: PLC0415
+
     if args.paper_action == "plan":
         if args.compile:
             result = compile_paper_plan(
@@ -873,6 +902,8 @@ def _section_writer_view(root: Path, section_id: str) -> dict[str, Any]:
     package_path = root / ".harness" / "reports" / "writer_package.json"
     if not plan_path.is_file():
         return {"brief": None, "why_skipped": "no compiled paper_plan.json; run `harness paper plan --compile` first"}
+    from views.writing_spine import compile_section_brief, compile_writing_spine  # noqa: PLC0415
+
     try:
         result = compile_section_brief(
             root,
@@ -901,6 +932,10 @@ def _section_writer_view(root: Path, section_id: str) -> dict[str, Any]:
 
 
 def _figure(args: argparse.Namespace) -> int:
+    from figures.pptx_router import stage_pptx_reference  # noqa: PLC0415
+    from figures.tool_router import route_figure  # noqa: PLC0415
+    from human_surface import compile_figure_diagram_spec, ensure_figure_brief  # noqa: PLC0415
+
     root = _project(args)
     if args.compile:
         if args.prepare_pptx:
@@ -962,6 +997,9 @@ def _figure(args: argparse.Namespace) -> int:
 def _run_illustration_protocol(args: argparse.Namespace, root: Path, brief: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
     """Request or collect a native image generation for an illustration figure."""
 
+    from _common import rel_path, resolve_path, write_json_atomic  # noqa: PLC0415
+    from figures.illustration_execution import build_image_generation_request, collect_illustration_output  # noqa: PLC0415
+
     figure_id = args.figure_id
     brief_path = Path(brief["path"]) / "brief.md"
     request_path = root / ".harness" / "views" / "figures" / f"{figure_id}_image_generation_request.json"
@@ -1017,6 +1055,8 @@ def _illustration_human(result: dict[str, Any]) -> str:
 
 
 def _context(args: argparse.Namespace) -> int:
+    from human_surface import authoring_context, ensure_human_surface  # noqa: PLC0415
+
     root = _project(args)
     ensure_human_surface(root)
     result = authoring_context(root, args.stage)
@@ -1049,6 +1089,11 @@ def _submit_receipt(args: argparse.Namespace) -> int:
 
 
 def _profile(args: argparse.Namespace) -> int:
+    import capability_composition  # noqa: PLC0415
+    from _common import rel_path  # noqa: PLC0415
+    from profiles.normalization import resolve_profile  # noqa: PLC0415
+    from runtime_state import load_runtime_state  # noqa: PLC0415
+
     if args.profile_id and not args.compose:
         raise ValueError("--profile-id requires --compose")
     root = _project(args)
@@ -1095,6 +1140,10 @@ def _profile(args: argparse.Namespace) -> int:
 
 
 def _doctor(args: argparse.Namespace) -> int:
+    from _common import load_structured  # noqa: PLC0415
+    from doctor_core import evaluate_capabilities, format_capability_report  # noqa: PLC0415
+    from project_layout import StateLayoutError, active_state_layout  # noqa: PLC0415
+
     root = _project(args)
     report = evaluate_capabilities(root, stage=args.stage, repo_root=REPO_ROOT)
     errors = list(report["errors"])
@@ -1123,6 +1172,8 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 def _setup(args: argparse.Namespace) -> int:
+    from views.setup_card import build_setup_card  # noqa: PLC0415
+
     root = _project(args)
     card = build_setup_card(root, manifest=args.manifest, stage=args.stage)
     result = {"ok": True, **card}
@@ -1135,6 +1186,8 @@ def _setup(args: argparse.Namespace) -> int:
 
 
 def _questions(args: argparse.Namespace) -> int:
+    from views.question_workbench import question_workbench  # noqa: PLC0415
+
     report = question_workbench(_project(args))
     if args.question:
         report["questions"] = [row for row in report["questions"] if row["question_id"] == args.question]
@@ -1645,17 +1698,21 @@ def _agents(args: argparse.Namespace) -> int:
 
 
 def _status(args: argparse.Namespace) -> int:
+    import harness_status  # noqa: PLC0415
+    from runtime import read_api  # noqa: PLC0415
+
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
-    command = [sys.executable, str(SCRIPT_DIR / "harness_status.py"), "--manifest", str(manifest), "--project-root", str(root)]
-    if args.json:
-        command.append("--json")
-    if getattr(args, "all", False):
-        command.append("--all")
-    return _dispatch(command, root)
+    view = read_api.get_state(root, manifest_path=manifest)
+    show_all = bool(getattr(args, "all", False))
+    print(json.dumps(view.payload, ensure_ascii=False) if args.json else harness_status._human(view.payload, show_all=show_all))
+    return view.exit_code
 
 
 def _checkpoint(args: argparse.Namespace) -> int:
+    import checkpoints  # noqa: PLC0415
+    import human_checkpoints  # noqa: PLC0415
+
     root = _project(args)
     if args.checkpoint_action == "create":
         document = checkpoints.create_checkpoint(root, args.name, force=args.force)
@@ -1697,6 +1754,8 @@ def _checkpoint(args: argparse.Namespace) -> int:
 
 
 def _mode(args: argparse.Namespace) -> int:
+    import operator_mode  # noqa: PLC0415
+
     document = operator_mode.set_operator_mode(_project(args), args.value, set_by=args.set_by)
     previous = f"was {document['previous_mode']}" if document["previous_mode"] else "first declaration"
     _emit(
@@ -1711,6 +1770,8 @@ def _mode(args: argparse.Namespace) -> int:
 
 
 def _fork(args: argparse.Namespace) -> int:
+    import checkpoints  # noqa: PLC0415
+
     root = _project(args)
     destination = Path(args.output).resolve()
     record = checkpoints.fork_project(root, args.source, destination, branch=args.name, force=args.force)
@@ -1727,18 +1788,24 @@ def _fork(args: argparse.Namespace) -> int:
 
 
 def _diff(args: argparse.Namespace) -> int:
+    import run_diff  # noqa: PLC0415
+
     document = run_diff.diff_runs(args.run_a, args.run_b)
     _emit(document, machine=args.json, human=run_diff.human_summary(document))
     return 0 if document["ok"] else 1
 
 
 def _compare(args: argparse.Namespace) -> int:
+    import run_diff  # noqa: PLC0415
+
     document, code = run_diff.compare_runs(args.run_a, args.run_b)
     _emit(document, machine=args.json, human=run_diff.human_summary(document))
     return code
 
 
 def _reproduce(args: argparse.Namespace) -> int:
+    from runtime import backend as runtime_backend  # noqa: PLC0415
+
     capsule = runtime_backend.load_capsule_or_receipt(args.source)
     if args.capsule_out:
         target = Path(args.capsule_out)
@@ -1757,6 +1824,8 @@ def _reproduce(args: argparse.Namespace) -> int:
 
 
 def _bench(args: argparse.Namespace) -> int:
+    import bench_run  # noqa: PLC0415
+
     if args.bench_action == "run":
         report = bench_run.run_bench(
             args.task,
@@ -1777,6 +1846,8 @@ def _bench(args: argparse.Namespace) -> int:
 def _migrate(args: argparse.Namespace) -> int:
     root = _project(args)
     if args.layout:
+        from state_layout_migration import migrate_flat_control_state_to_hidden  # noqa: PLC0415
+
         if args.manifest or args.output_dir or args.no_write:
             raise ValueError("--layout hidden cannot be combined with v1 migration flags")
         report = migrate_flat_control_state_to_hidden(root, apply=args.apply)
@@ -1803,7 +1874,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.handler(args))
-    except (OSError, ValueError, TypeError, RuntimeStateError, json.JSONDecodeError, RuntimeError) as exc:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {"ok": False, "status": "error", "errors": [str(exc)]}
         _emit(payload, machine=bool(getattr(args, "json", False)))
         return 2

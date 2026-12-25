@@ -440,3 +440,211 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+
+VOLATILE_PARITY_KEYS = {"generated_at", "recorded_at"}
+
+
+def _strip_volatile(value: object) -> object:
+    if isinstance(value, dict):
+        return {k: _strip_volatile(v) for k, v in value.items() if k not in VOLATILE_PARITY_KEYS}
+    if isinstance(value, list):
+        return [_strip_volatile(item) for item in value]
+    return value
+
+
+class InProcessDispatchAndLazyImportTest(unittest.TestCase):
+    """Regression tests for in-process MCP dispatch and lazy CLI imports."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="mcp-inproc-")
+        self.root = Path(self.temp.name)
+        init = subprocess.run(
+            [
+                sys.executable,
+                str(CLI),
+                "init",
+                "--project",
+                str(self.root),
+                "--competition",
+                "cumcm",
+                "--preset",
+                "research",
+                "--json",
+            ],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stdout + init.stderr)
+        self.env = {"MATH_HARNESS_ALLOWED_ROOTS": str(self.root)}
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_all_facade_tools_match_harness_subprocess_parity(self) -> None:
+        cases: list[tuple[str, dict[str, object]]] = [
+            ("research_status", {}),
+            ("research_context", {"stage": "model"}),
+            ("model_status", {}),
+            ("solve_status", {}),
+            ("paper_status", {}),
+            ("validate_current_stage", {"gate": "M1"}),
+            ("validate_current_stage", {"gate": "M1", "strict": True}),
+            ("submission_check", {}),
+            ("doctor", {"stage": "M1"}),
+            ("ai_status", {}),
+        ]
+        for tool_name, extra_args in cases:
+            with self.subTest(tool=tool_name, args=extra_args):
+                args = {"project_root": str(self.root), **extra_args}
+                inproc = mcp_server.call_tool(tool_name, args, self.env)
+                self.assertNotIn("isError", inproc, inproc)
+                structured = inproc["structuredContent"]
+
+                argv = mcp_server.build_argv(tool_name, extra_args, self.root)
+                sub_code, sub_out, _sub_err = mcp_server.run_harness(argv, self.root)
+
+                self.assertEqual(structured["exit_code"], sub_code, tool_name)
+                self.assertEqual(structured["ok"], sub_code == 0, tool_name)
+                self.assertEqual(
+                    _strip_volatile(json.loads(structured["stdout"])),
+                    _strip_volatile(json.loads(sub_out)),
+                    tool_name,
+                )
+
+    def test_get_run_state_and_check_gate_match_subprocess_projection(self) -> None:
+        inproc_state = mcp_server.call_tool(
+            "get_run_state", {"project_root": str(self.root)}, self.env
+        )["structuredContent"]
+        sub_state = mcp_server.mcp_tools.state.get_run_state(
+            self.root,
+            {},
+            {"HARNESS_CLI": str(CLI), "run_harness": mcp_server.run_harness},
+        )
+        self.assertEqual(_strip_volatile(inproc_state), _strip_volatile(sub_state))
+
+        inproc_gate = mcp_server.call_tool(
+            "check_gate", {"project_root": str(self.root), "gate": "M1"}, self.env
+        )["structuredContent"]
+        sub_gate = mcp_server.mcp_tools.state.check_gate(
+            self.root,
+            {"gate": "M1"},
+            {"HARNESS_CLI": str(CLI), "run_harness": mcp_server.run_harness},
+        )
+        self.assertEqual(_strip_volatile(inproc_gate), _strip_volatile(sub_gate))
+
+    def test_read_only_tools_do_not_invoke_subprocess_run(self) -> None:
+        from unittest import mock
+
+        all_read_only_tools: list[tuple[str, dict[str, object]]] = [
+            ("get_run_state", {}),
+            ("check_gate", {"gate": "M1"}),
+            ("research_status", {}),
+            ("research_context", {"stage": "model"}),
+            ("model_status", {}),
+            ("solve_status", {}),
+            ("paper_status", {}),
+            ("validate_current_stage", {"gate": "M1"}),
+            ("submission_check", {}),
+            ("doctor", {"stage": "M1"}),
+            ("ai_status", {}),
+        ]
+        real_subprocess_run = subprocess.run
+
+        def _guard_harness_subprocess(argv: object, *args: object, **kwargs: object) -> object:
+            cmd = [str(part) for part in argv] if isinstance(argv, (list, tuple)) else [str(argv)]
+            for forbidden in ("harness.py", "harness_status.py", "check_gates.py"):
+                if any(part.endswith(forbidden) for part in cmd):
+                    raise AssertionError(f"unexpected subprocess dispatch to {forbidden}: {cmd}")
+            return real_subprocess_run(argv, *args, **kwargs)
+
+        with (
+            mock.patch("subprocess.run", side_effect=_guard_harness_subprocess),
+            mock.patch.object(
+                mcp_server,
+                "run_harness",
+                side_effect=AssertionError("mcp_server.run_harness must not be called"),
+            ),
+        ):
+            for tool_name, extra_args in all_read_only_tools:
+                with self.subTest(scope="mcp_server", tool=tool_name):
+                    result = mcp_server.call_tool(
+                        tool_name, {"project_root": str(self.root), **extra_args}, self.env
+                    )
+                    self.assertNotIn("isError", result, result)
+
+        # Pure in-process facade tools must not invoke subprocess.run anywhere at all.
+        pure_in_process_tools: list[tuple[str, dict[str, object]]] = [
+            ("research_context", {"stage": "model"}),
+            ("model_status", {}),
+            ("solve_status", {}),
+            ("paper_status", {}),
+            ("ai_status", {}),
+        ]
+        with mock.patch("subprocess.run", side_effect=AssertionError("subprocess.run must not be called")):
+            for tool_name, extra_args in pure_in_process_tools:
+                with self.subTest(scope="global", tool=tool_name):
+                    result = mcp_server.call_tool(
+                        tool_name, {"project_root": str(self.root), **extra_args}, self.env
+                    )
+                    self.assertNotIn("isError", result, result)
+
+    def test_importing_harness_does_not_eagerly_load_heavy_subcommand_modules(self) -> None:
+        heavy_modules = ("bench_run", "doctor_core", "qa.paper_audit", "figures.tool_router")
+        probe = (
+            "import json, sys; "
+            f"sys.path.insert(0, {str(SCRIPTS)!r}); "
+            "import harness; "
+            "harness.build_parser(); "
+            f"loaded = [name for name in {heavy_modules!r} if name in sys.modules]; "
+            "print(json.dumps(loaded))"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(json.loads(completed.stdout), [])
+
+    def test_stdio_session_isolates_handler_exceptions_and_timeouts(self) -> None:
+        from unittest import mock
+
+        session = mcp_server.StdioSession(None, None, env=self.env)
+        for exc in (SystemExit(3), OSError("disk error"), ValueError("bad value"), RuntimeError("boom")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(mcp_server, "call_tool", side_effect=exc):
+                    response = session._call({"name": "ai_status", "arguments": {"project_root": str(self.root)}})
+                    self.assertTrue(response.get("isError"))
+                    self.assertIn("tool execution failed", response["content"][0]["text"])
+
+        with mock.patch.object(mcp_server, "CALL_TIMEOUT_SECONDS", 0.01):
+            with mock.patch.object(mcp_server, "_run_with_timeout", side_effect=TimeoutError("timed out")):
+                response = session._call({"name": "ai_status", "arguments": {"project_root": str(self.root)}})
+                self.assertTrue(response.get("isError"))
+                self.assertIn("timed out", response["content"][0]["text"])
+
+    def test_in_process_capture_redacts_secrets(self) -> None:
+        from unittest import mock
+
+        secret = "sk-test-abcdefghijklmnop"
+
+        def fake_main(_argv: list[str]) -> int:
+            print(f"API_KEY={secret}")
+            sys.stderr.write(f"Bearer {secret}\n")
+            return 0
+
+        with mock.patch.object(harness_cli, "main", side_effect=fake_main):
+            code, stdout, stderr = mcp_server._run_harness_in_process(["ai", "status"])
+        self.assertEqual(code, 0)
+        self.assertNotIn(secret, stdout)
+        self.assertNotIn(secret, stderr)
+        self.assertIn("[REDACTED]", stdout)
+        self.assertIn("Bearer [REDACTED]", stderr)
+
