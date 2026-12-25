@@ -515,11 +515,17 @@ def _v1_status(
     }
 
 
-def status_report(manifest: dict[str, Any], root: Path, manifest_path: Path | None = None) -> dict[str, Any]:
+def status_report(
+    manifest: dict[str, Any],
+    root: Path,
+    manifest_path: Path | None = None,
+    ruleset: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return a read-only status report for a loaded manifest."""
 
     path = manifest_path or resolve_manifest_path(root)
-    ruleset = ruleset_fingerprint(SCRIPT_DIR.parent)
+    if ruleset is None:
+        ruleset = ruleset_fingerprint(SCRIPT_DIR.parent)
     if manifest.get("schema_version") == "2.0":
         try:
             return _v2_status(load_runtime_state(path, project_root=root, allow_legacy=False), ruleset=ruleset)
@@ -564,7 +570,7 @@ def status_result(root: Path, manifest_raw: str | None = None) -> tuple[dict[str
             "ruleset_id": ruleset["ruleset_id"],
             "ruleset_scope": ruleset["ruleset_scope"],
         }, 2
-    report = status_report(manifest, root, manifest_path)
+    report = status_report(manifest, root, manifest_path, ruleset=ruleset)
     return report, 0 if report.get("ok") is True else 1
 
 
