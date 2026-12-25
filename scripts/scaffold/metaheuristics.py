@@ -38,7 +38,7 @@ def run_genetic_algorithm(
     best_fit = float(fitness[best_idx])
     history = [best_fit]
 
-    for gen in range(generations):
+    for _gen in range(generations):
         # Elite
         new_pop = [best_ind.copy()]
 
