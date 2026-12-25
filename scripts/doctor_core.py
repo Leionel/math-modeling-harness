@@ -19,7 +19,16 @@ from typing import Any, Mapping
 
 
 STAGES = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
-PYTHON_DEPENDENCIES = ("yaml", "jsonschema", "numpy", "pandas", "scipy", "matplotlib")
+PYTHON_DEPENDENCIES = ("yaml", "jsonschema", "numpy", "pandas", "scipy", "matplotlib", "networkx")
+PIP_PACKAGES: Mapping[str, str] = {
+    "yaml": "PyYAML",
+    "jsonschema": "jsonschema",
+    "numpy": "numpy",
+    "pandas": "pandas",
+    "scipy": "scipy",
+    "matplotlib": "matplotlib",
+    "networkx": "networkx",
+}
 COMMANDS = ("git", "latexmk", "xelatex", "lualatex", "pdflatex", "pdfinfo", "pdffonts", "pdftoppm", "drawio")
 LEGACY_STRICT_COMMANDS = ("git", "latexmk", "xelatex", "lualatex", "pdfinfo", "pdffonts", "pdftoppm")
 COMMAND_ALIASES: Mapping[str, tuple[str, ...]] = {
@@ -59,6 +68,7 @@ DEPENDENCY_REQUIRED_STAGES = {
     "pandas": (),
     "scipy": (),
     "matplotlib": (),
+    "networkx": (),
 }
 GUIDANCE: Mapping[str, str] = {
     "yaml": "Install the development dependencies before authoring contracts: python -m pip install -r requirements-dev.txt",
@@ -73,6 +83,93 @@ GUIDANCE: Mapping[str, str] = {
     "pdftoppm": "Install Poppler and expose pdftoppm on PATH before W2/S1/F1.",
     "drawio": "Install Draw.io Desktop or expose its executable on PATH when the selected figure route requires it.",
 }
+OS_INSTALL_HINTS: Mapping[str, Mapping[str, str]] = {
+    "darwin": {
+        "git": "brew install git",
+        "latexmk": "brew install --cask mactex",
+        "xelatex": "brew install --cask mactex",
+        "lualatex": "brew install --cask mactex",
+        "pdflatex": "brew install --cask mactex",
+        "pdfinfo": "brew install poppler",
+        "pdffonts": "brew install poppler",
+        "pdftoppm": "brew install poppler",
+        "drawio": "brew install --cask drawio",
+    },
+    "win32": {
+        "git": "winget install Git.Git",
+        "latexmk": "winget install TeXLive.TeXLive",
+        "xelatex": "winget install TeXLive.TeXLive",
+        "lualatex": "winget install TeXLive.TeXLive",
+        "pdflatex": "winget install TeXLive.TeXLive",
+        "pdfinfo": "winget install oschwartz10612.Poppler",
+        "pdffonts": "winget install oschwartz10612.Poppler",
+        "pdftoppm": "winget install oschwartz10612.Poppler",
+        "drawio": "winget install JGraph.Draw",
+    },
+    "linux": {
+        "git": "sudo apt-get install git",
+        "latexmk": "sudo apt-get install latexmk texlive-xetex texlive-latex-extra",
+        "xelatex": "sudo apt-get install texlive-xetex",
+        "lualatex": "sudo apt-get install texlive-luatex",
+        "pdflatex": "sudo apt-get install texlive-latex-base",
+        "pdfinfo": "sudo apt-get install poppler-utils",
+        "pdffonts": "sudo apt-get install poppler-utils",
+        "pdftoppm": "sudo apt-get install poppler-utils",
+        "drawio": "Install Draw.io Desktop from https://github.com/jgraph/drawio-desktop/releases",
+    },
+}
+_LABELS: Mapping[str, Mapping[str, str]] = {
+    "zh": {
+        "stage_prefix": "检查阶段",
+        "stage_unspecified": "未指定（基础能力检查）",
+        "not_a_gate": "；不是 Gate 判定",
+        "error": "错误",
+        "missing_for_stage": "当前阶段缺项",
+        "none": "无",
+        "no_stage_selected": "未选择阶段",
+        "required": "必需",
+        "optional": "后续/可选",
+        "action": "处理",
+        "tex_alternative": "按当前论文模板安装一种 TeX 引擎",
+        "optional_summary": "后续/可选缺项: {count}；使用 --verbose 查看",
+        "recheck": "复查",
+    },
+    "en": {
+        "stage_prefix": "Stage",
+        "stage_unspecified": "unspecified (base capability check)",
+        "not_a_gate": "; not a Gate verdict",
+        "error": "Error",
+        "missing_for_stage": "Missing for stage",
+        "none": "none",
+        "no_stage_selected": "no stage selected",
+        "required": "Required",
+        "optional": "Later/Optional",
+        "action": "Action",
+        "tex_alternative": "Install one TeX engine for your paper template",
+        "optional_summary": "Later/Optional missing: {count}; use --verbose to inspect",
+        "recheck": "Recheck",
+    },
+}
+
+
+def os_install_hint(name: str, platform: str | None = None) -> str | None:
+    """Return an OS-specific install hint for a missing external command."""
+
+    target = platform or sys.platform
+    if target == "darwin":
+        key = "darwin"
+    elif target == "win32":
+        key = "win32"
+    else:
+        key = "linux"
+    return OS_INSTALL_HINTS[key].get(name)
+
+
+def _format_command(argv: list[str]) -> str:
+    if sys.platform == "win32":
+        # PowerShell needs the invocation operator when the executable is quoted.
+        return "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
+    return shlex.join(argv)
 
 
 def _version_line(value: str | None) -> str | None:
@@ -286,50 +383,72 @@ def evaluate_capabilities(
     }
 
 
-def format_capability_report(report: Mapping[str, Any], *, verbose: bool = False) -> str:
+def format_capability_report(
+    report: Mapping[str, Any],
+    *,
+    verbose: bool = False,
+    lang: str = "zh",
+    repo_root: Path | None = None,
+) -> str:
     """Render existing probe facts without changing their verdict or stage."""
+    if lang not in _LABELS:
+        raise ValueError(f"unsupported lang {lang!r}; expected 'zh' or 'en'")
+    labels = _LABELS[lang]
     stage = report.get("stage")
     python = report["python"]
     lines = [
         f"doctor: {'OK' if report['ok'] else 'BLOCKED'}",
         f"Python: {python['path']} ({python['version']})",
-        f"检查阶段: {stage or '未指定（基础能力检查）'}；不是 Gate 判定",
+        f"{labels['stage_prefix']}: {stage or labels['stage_unspecified']}{labels['not_a_gate']}",
     ]
     for error in report.get("errors", []):
-        lines.append(f"错误: {error}")
+        lines.append(f"{labels['error']}: {error}")
     missing = (report["stages"].get(stage) or {}).get("missing", [])
-    lines.append("当前阶段缺项: " + (", ".join(missing) if missing else "无" if stage else "未选择阶段"))
+    missing_text = ", ".join(missing) if missing else labels["none"] if stage else labels["no_stage_selected"]
+    lines.append(f"{labels['missing_for_stage']}: {missing_text}")
     for row in report["capabilities"]:
         if row["status"] == "available":
             continue
         required = row["name"] in missing or row["name"] in {"yaml", "jsonschema"}
         if required or verbose:
-            lines.append(f"{'必需' if required else '后续/可选'}: {row['name']} ({row.get('source', '')})")
+            kind_label = labels["required"] if required else labels["optional"]
+            lines.append(f"{kind_label}: {row['name']} ({row.get('source', '')})")
             guidance = str(row.get("guidance") or "")
-            if row["name"] in {"yaml", "jsonschema"}:
-                package = "PyYAML" if row["name"] == "yaml" else "jsonschema"
-                argv = [str(python["path"]), "-m", "pip", "install", package]
-                command = "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv) if sys.platform == "win32" else shlex.join(argv)
-                guidance = command
+            if row.get("kind") == "python_dependency" and row["name"] in PIP_PACKAGES:
+                package = PIP_PACKAGES[row["name"]]
+                guidance = _format_command([str(python["path"]), "-m", "pip", "install", package])
+            elif row.get("kind") == "command":
+                hint = os_install_hint(str(row["name"]))
+                if hint:
+                    guidance = f"{guidance} ({hint})" if guidance else hint
             if guidance:
-                lines.append(f"  处理: {guidance}")
+                lines.append(f"  {labels['action']}: {guidance}")
     if stage:
         for group in report["stages"][stage].get("alternative_capabilities", []):
             if "one of: " + ", ".join(group) in missing:
-                lines.append("处理: 按当前论文模板安装一种 TeX 引擎: " + ", ".join(group))
-    optional = [row for row in report["capabilities"] if row["status"] != "available" and row["name"] not in missing and row["name"] not in {"yaml", "jsonschema"}]
+                lines.append(f"{labels['action']}: {labels['tex_alternative']}: " + ", ".join(group))
+    optional = [
+        row for row in report["capabilities"]
+        if row["status"] != "available" and row["name"] not in missing and row["name"] not in {"yaml", "jsonschema"}
+    ]
     if not verbose:
-        lines.append(f"后续/可选缺项: {len(optional)}；使用 --verbose 查看")
-    argv = ["harness", "doctor", "--project", str(report["project_root"]), "--offline"]
+        lines.append(labels["optional_summary"].format(count=len(optional)))
+    if shutil.which("harness"):
+        base_argv = ["harness"]
+    else:
+        resolved_repo_root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
+        base_argv = [sys.executable, str(resolved_repo_root / "scripts" / "harness.py")]
+    argv = [*base_argv, "doctor", "--project", str(report["project_root"]), "--offline"]
     if stage:
         argv.extend(["--stage", str(stage)])
-    command = " ".join("'" + value.replace("'", "''") + "'" for value in argv) if sys.platform == "win32" else shlex.join(argv)
-    # PowerShell needs the invocation operator when the executable is quoted.
-    lines.append("复查: " + ("& " if sys.platform == "win32" else "") + command)
+    if lang != "zh":
+        argv.extend(["--lang", lang])
+    lines.append(f"{labels['recheck']}: {_format_command(argv)}")
     return "\n".join(lines)
 
 
 __all__ = [
-    "COMMANDS", "LEGACY_STRICT_COMMANDS", "STAGES", "STAGE_REQUIREMENTS", "evaluate_capabilities",
-    "probe_command", "probe_dependency", "format_capability_report",
+    "COMMANDS", "LEGACY_STRICT_COMMANDS", "PIP_PACKAGES", "PYTHON_DEPENDENCIES",
+    "STAGES", "STAGE_REQUIREMENTS", "evaluate_capabilities", "format_capability_report",
+    "os_install_hint", "probe_command", "probe_dependency",
 ]
