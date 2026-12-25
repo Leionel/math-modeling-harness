@@ -121,7 +121,7 @@ FORBIDDEN_ACTION_FABRICATION = (
 # Gate/receipt/hash/freeze truth, so no second table is needed: the authority
 # boundary is defined by this list plus the group prefix that reaches it.
 TRUTH_MUTATING_LEAVES = frozenset({
-    "init", "execute", "run", "freeze", "review", "migrate",
+    "init", "execute", "run", "freeze", "freeze results", "freeze submission", "review", "migrate",
     "ai confirm-none", "ai record", "ai verify",
     "authoring migrate", "submit receipt",
 })

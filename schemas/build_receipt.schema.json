@@ -19,6 +19,7 @@
     "shell_escape": {"type": "boolean", "const": false},
     "compile_timeout_seconds": {"type": "integer", "minimum": 1},
     "timed_out": {"type": "boolean"},
+    "missing_tool": {"type": "boolean"},
     "output": {"$ref": "#/$defs/file_ref_or_null"},
     "log": {"$ref": "#/$defs/file_ref_or_null"},
     "exit_code": {"type": "integer"},

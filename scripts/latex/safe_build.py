@@ -121,6 +121,7 @@ def main() -> int:
     run_stdout = ""
     run_stderr = ""
     timed_out = False
+    missing_tool = False
     with tempfile.TemporaryDirectory(prefix="mathmodel-latex-") as temporary:
         isolated = Path(temporary) / "source"
         isolated.mkdir(parents=True)
@@ -146,6 +147,10 @@ def main() -> int:
             run_stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             run_stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
             run_stderr += f"\nLaTeX build exceeded timeout of {args.timeout_seconds} seconds."
+        except FileNotFoundError as exc:
+            missing_tool = True
+            exit_code = 127
+            run_stderr = f"Required LaTeX build tool not found: {command[0]} ({exc})"
         log_path = isolated / entrypoint.with_suffix(".log")
         pdf_path = isolated / entrypoint.with_suffix(".pdf")
         copied_log = receipt_path.with_suffix(".log")
@@ -156,7 +161,7 @@ def main() -> int:
         log_ref = {"path": rel_path(copied_log, project_root)}
         if args.integrity_mode == "submission":
             log_ref["sha256"] = sha256_file(copied_log)
-        if result.returncode == 0 and pdf_path.is_file():
+        if exit_code == 0 and pdf_path.is_file():
             copy_new(pdf_path, output_path, force=args.force)
             output_ref = {"path": rel_path(output_path, project_root)}
             if args.integrity_mode == "submission":
@@ -188,6 +193,7 @@ def main() -> int:
         "shell_escape": False,
         "compile_timeout_seconds": args.timeout_seconds,
         "timed_out": timed_out,
+        "missing_tool": missing_tool,
         "output": output_ref,
         "log": log_ref,
         "exit_code": exit_code,
@@ -199,7 +205,20 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"ok": receipt["ok"], "receipt": rel_path(receipt_path, project_root), "output": output_ref}, ensure_ascii=False))
+    summary: dict[str, object] = {
+        "ok": receipt["ok"],
+        "receipt": rel_path(receipt_path, project_root),
+        "output": output_ref,
+    }
+    if timed_out:
+        summary["timed_out"] = True
+        summary["error"] = f"LaTeX build exceeded timeout of {args.timeout_seconds} seconds."
+        print(f"ERROR: {summary['error']}", file=sys.stderr)
+    if missing_tool:
+        summary["missing_tool"] = True
+        summary["error"] = run_stderr
+        print(f"ERROR: {summary['error']}", file=sys.stderr)
+    print(json.dumps(summary, ensure_ascii=False))
     return 0 if receipt["ok"] else 1
 
 
