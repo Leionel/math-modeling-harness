@@ -125,7 +125,7 @@ def topsis_score(
 ) -> np.ndarray:
     """Calculate TOPSIS relative closeness score C_i (0 to 1)."""
     matrix = np.array(decision_matrix, dtype=float)
-    m, n = matrix.shape
+    _m, n = matrix.shape
     if weights is None:
         w = np.ones(n) / n
     else:
