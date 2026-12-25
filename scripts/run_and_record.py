@@ -14,13 +14,15 @@ import argparse
 import json
 import platform
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -240,20 +242,23 @@ def _append_v2_index(
     write_json(index_path, index, overwrite=True)
 
 
-def _supersession_preflight(args: argparse.Namespace, root: Path, index_path: Path | None) -> tuple[str, int] | None:
-    if not args.supersedes_receipt:
-        return None
-    predecessor_id = str(args.supersedes_receipt)
+def _load_predecessor_receipt(
+    predecessor_id: str,
+    root: Path,
+    index_path: Path | None,
+    *,
+    flag_name: str = "--supersedes-receipt",
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     if re.fullmatch(r"REC-[A-Za-z0-9._-]+", predecessor_id) is None:
-        raise ValueError("--supersedes-receipt must match REC-[A-Za-z0-9._-]+")
+        raise ValueError(f"{flag_name} must match REC-[A-Za-z0-9._-]+")
     predecessor_receipt = None
+    index_row = None
     if index_path and index_path.is_file():
         index_data = load_structured(index_path)
         if isinstance(index_data, dict):
             for row in index_data.get("receipts", []):
                 if isinstance(row, dict) and str(row.get("receipt_id")) == predecessor_id:
-                    if row.get("run_id") != args.run_id or row.get("stage") != args.stage:
-                        raise ValueError(f"--supersedes-receipt {predecessor_id} stage/run mismatch")
+                    index_row = row
                     raw_path = Path(row["receipt_path"])
                     candidate = require_within(
                         raw_path if raw_path.is_absolute() else root / raw_path,
@@ -267,15 +272,236 @@ def _supersession_preflight(args: argparse.Namespace, root: Path, index_path: Pa
         if candidate.is_file():
             predecessor_receipt = load_structured(candidate)
     if not isinstance(predecessor_receipt, dict):
-        raise ValueError(f"--supersedes-receipt {predecessor_id} does not exist in run_index or receipts")
+        raise ValueError(f"{flag_name} {predecessor_id} does not exist in run_index or receipts")
     if predecessor_receipt.get("receipt_id") != predecessor_id:
-        raise ValueError(f"--supersedes-receipt {predecessor_id} receipt id mismatch")
+        raise ValueError(f"{flag_name} {predecessor_id} receipt id mismatch")
+    return predecessor_receipt, index_row
+
+
+def _supersession_preflight(args: argparse.Namespace, root: Path, index_path: Path | None) -> tuple[str, int] | None:
+    if not args.supersedes_receipt:
+        return None
+    predecessor_id = str(args.supersedes_receipt)
+    predecessor_receipt, index_row = _load_predecessor_receipt(
+        predecessor_id, root, index_path, flag_name="--supersedes-receipt",
+    )
+    if index_row is not None and (index_row.get("run_id") != args.run_id or index_row.get("stage") != args.stage):
+        raise ValueError(f"--supersedes-receipt {predecessor_id} stage/run mismatch")
     if predecessor_receipt.get("run_id") != args.run_id or predecessor_receipt.get("stage") != args.stage:
         raise ValueError(f"--supersedes-receipt {predecessor_id} stage/run mismatch")
     return predecessor_id, int(predecessor_receipt.get("generation", 1)) + 1
 
 
+def _hydrate_retry_args(
+    args: argparse.Namespace,
+    root: Path,
+    index_path: Path | None,
+    argv: list[str],
+) -> list[str]:
+    retry_id = str(args.retry)
+    if args.supersedes_receipt and str(args.supersedes_receipt) != retry_id:
+        raise ValueError(f"--supersedes-receipt {args.supersedes_receipt} conflicts with --retry {retry_id}")
+    predecessor, _ = _load_predecessor_receipt(retry_id, root, index_path, flag_name="--retry")
+    prev_stage = predecessor.get("stage")
+    prev_run_id = predecessor.get("run_id")
+    if not isinstance(prev_stage, str) or not prev_stage:
+        raise ValueError(f"--retry {retry_id} predecessor receipt has no valid stage")
+    if not isinstance(prev_run_id, str) or not prev_run_id:
+        raise ValueError(f"--retry {retry_id} predecessor receipt has no valid run_id")
+    if args.stage and args.stage != prev_stage:
+        raise ValueError(f"--stage {args.stage!r} conflicts with --retry {retry_id} stage {prev_stage!r}")
+    if args.run_id and args.run_id != prev_run_id:
+        raise ValueError(f"--run-id {args.run_id!r} conflicts with --retry {retry_id} run_id {prev_run_id!r}")
+    args.stage = prev_stage
+    args.run_id = prev_run_id
+    args.supersedes_receipt = retry_id
+
+    if not argv:
+        prev_argv = predecessor.get("argv")
+        if not isinstance(prev_argv, list) or not prev_argv or not all(isinstance(part, str) for part in prev_argv):
+            raise ValueError(f"--retry {retry_id} predecessor receipt has no valid argv")
+        argv = list(prev_argv)
+
+    if not args.command_cwd:
+        prev_cwd = predecessor.get("cwd")
+        if isinstance(prev_cwd, str) and prev_cwd:
+            args.command_cwd = prev_cwd
+
+    if not args.input:
+        prev_inputs = predecessor.get("input_refs")
+        if isinstance(prev_inputs, list):
+            args.input = [
+                str(ref["path"]) for ref in prev_inputs
+                if isinstance(ref, dict) and isinstance(ref.get("path"), str) and ref["path"]
+            ]
+
+    if not args.output_artifact:
+        prev_outputs = predecessor.get("output_refs")
+        if isinstance(prev_outputs, list):
+            args.output_artifact = [
+                str(ref["path"]) for ref in prev_outputs
+                if isinstance(ref, dict) and isinstance(ref.get("path"), str) and ref["path"]
+            ]
+
+    if args.seed is None and isinstance(predecessor.get("seed"), int):
+        args.seed = predecessor["seed"]
+
+    prev_meta = predecessor.get("metadata") if isinstance(predecessor.get("metadata"), dict) else {}
+    if args.timeout is None and isinstance(prev_meta.get("timeout_seconds"), int):
+        args.timeout = prev_meta["timeout_seconds"]
+
+    if args.note is None:
+        prev_note = prev_meta.get("note")
+        args.note = prev_note if isinstance(prev_note, str) else ""
+
+    prev_selection = predecessor.get("selection") if isinstance(predecessor.get("selection"), dict) else {}
+    if not args.selected and bool(prev_selection.get("selected")):
+        args.selected = True
+
+    if not (args.covers_model or args.covers_question or args.covers_contract_item):
+        prev_coverage = prev_meta.get("smoke_coverage")
+        if isinstance(prev_coverage, dict):
+            args.covers_model = [str(item) for item in prev_coverage.get("model_ids", []) if isinstance(item, str)]
+            args.covers_question = [str(item) for item in prev_coverage.get("question_ids", []) if isinstance(item, str)]
+            args.covers_contract_item = [
+                str(item) for item in prev_coverage.get("covered_contract_item_ids", []) if isinstance(item, str)
+            ]
+
+    if not args.receipt:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        args.receipt = f"receipts/{args.stage}-{stamp}-{uuid.uuid4().hex[:6]}.json"
+
+    return argv
+
+
+def _bounded_tail(path: Path, *, max_lines: int = 20, max_bytes: int = 4096) -> str:
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text:
+        return ""
+    lines = text.splitlines(keepends=True)
+    if len(lines) > max_lines:
+        text = "".join(lines[-max_lines:])
+    encoded = text.encode("utf-8")
+    if len(encoded) > max_bytes:
+        text = encoded[-max_bytes:].decode("utf-8", errors="ignore")
+    return text
+
+
+def _terminate_child(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            return
+        proc.wait()
+
+
+def _tee_pipe(pipe: BinaryIO, log_handle: BinaryIO, terminal_stream: Any | None) -> None:
+    try:
+        while True:
+            chunk = pipe.read(4096)
+            if not chunk:
+                break
+            log_handle.write(chunk)
+            log_handle.flush()
+            if terminal_stream is not None:
+                buffer = getattr(terminal_stream, "buffer", None)
+                if buffer is not None:
+                    buffer.write(chunk)
+                    buffer.flush()
+                else:
+                    terminal_stream.write(chunk.decode("utf-8", errors="replace"))
+                    terminal_stream.flush()
+    finally:
+        try:
+            pipe.close()
+        except OSError:
+            pass
+
+
+def _execute_streaming(
+    argv: list[str],
+    *,
+    cwd: Path,
+    stdout_path: Path,
+    stderr_path: Path,
+    timeout_seconds: int,
+    stream_live: bool,
+) -> tuple[int | None, bool, bool]:
+    timed_out = False
+    interrupted = False
+    exit_code: int | None = None
+    with stdout_path.open("wb") as out_handle, stderr_path.open("wb") as err_handle:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        out_thread = threading.Thread(
+            target=_tee_pipe,
+            args=(proc.stdout, out_handle, sys.stdout if stream_live else None),
+            daemon=True,
+        )
+        err_thread = threading.Thread(
+            target=_tee_pipe,
+            args=(proc.stderr, err_handle, sys.stderr if stream_live else None),
+            daemon=True,
+        )
+        out_thread.start()
+        err_thread.start()
+        try:
+            exit_code = proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            exit_code = None
+            _terminate_child(proc)
+        except KeyboardInterrupt:
+            interrupted = True
+            exit_code = None
+            prev_handler = signal.getsignal(signal.SIGINT)
+            try:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            except (ValueError, OSError):
+                prev_handler = None
+            try:
+                _terminate_child(proc)
+            finally:
+                if prev_handler is not None:
+                    try:
+                        signal.signal(signal.SIGINT, prev_handler)
+                    except (ValueError, OSError):
+                        pass
+        finally:
+            join_timeout = 2.0 if (timed_out or interrupted) else None
+            out_thread.join(timeout=join_timeout)
+            err_thread.join(timeout=join_timeout)
+            out_handle.flush()
+            err_handle.flush()
+    return exit_code, timed_out, interrupted
+
+
 def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, argv: list[str]) -> int:
+    index_path = None
+    if args.index:
+        raw_index = root / args.index if not Path(args.index).is_absolute() else Path(args.index)
+        index_path = require_within(raw_index, root, label="--index")
+    if args.retry:
+        argv = _hydrate_retry_args(args, root, index_path, argv)
+    elif args.note is None:
+        args.note = ""
     mode, policy_rule = _v2_policy(args, manifest_path, root)
     if args.timeout is not None and args.timeout < 1:
         raise ValueError("--timeout must be a positive number of seconds")
@@ -298,10 +524,6 @@ def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, ar
     occupied = [path for path in (receipt_path, stdout_path, stderr_path) if path.exists()]
     if occupied:
         raise ValueError(f"refusing to overwrite immutable receipt file: {occupied[0]}")
-    index_path = None
-    if args.index:
-        raw_index = root / args.index if not Path(args.index).is_absolute() else Path(args.index)
-        index_path = require_within(raw_index, root, label="--index")
     supersession = _supersession_preflight(args, root, index_path)
     selected = bool(args.selected)
     hash_io = mode == "submission" or (mode == "research" and selected) or bool(args.freeze)
@@ -331,92 +553,122 @@ def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, ar
     if not command_cwd.is_dir():
         raise ValueError(f"--command-cwd is not a directory: {command_cwd}")
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    stream_live = (not args.json) and (not args.quiet) and (bool(args.stream) or sys.stdout.isatty())
     started = datetime.now(timezone.utc)
-    timed_out = False
-    try:
-        result = subprocess.run(
-            argv, cwd=str(command_cwd), text=True, capture_output=True,
-            encoding="utf-8", errors="replace", check=False, timeout=timeout_seconds,
-        )
-        exit_code = result.returncode
-        stdout, stderr = result.stdout or "", result.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        exit_code = None
-        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    exit_code, timed_out, interrupted = _execute_streaming(
+        argv,
+        cwd=command_cwd,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        timeout_seconds=timeout_seconds,
+        stream_live=stream_live,
+    )
     finished = datetime.now(timezone.utc)
-    stdout_path.write_text(stdout, encoding="utf-8")
-    stderr_path.write_text(stderr, encoding="utf-8")
-    missing_outputs: list[str] = []
-    output_refs: list[dict[str, Any]] = []
-    for path, _existed_before in output_targets:
-        digest = sha256_file(path) if hash_io and path.is_file() else None
-        output_refs.append(_v2_ref(path, root, role="run_output", digest=digest, critical=hash_io))
-        if not path.is_file():
-            missing_outputs.append(str(path))
-    receipt: dict[str, Any] = {
-        "schema_version": "2.0", "receipt_id": receipt_id, "command_id": command_id,
-        "run_id": args.run_id, "stage": args.stage, "argv": argv, "cwd": str(command_cwd),
-        "exit_code": exit_code, "started_at": started.isoformat(), "finished_at": finished.isoformat(),
-        "duration_s": round((finished - started).total_seconds(), 3), "seed": args.seed,
-        "stdout_path": rel_path(stdout_path, root), "stderr_path": rel_path(stderr_path, root),
-        "input_refs": input_refs, "output_refs": output_refs,
-        "selection": {"selected": selected, "policy": policy_rule} if selected else {"selected": False},
-        "env_note": "environment inherited from parent process; not captured",
-        "metadata": {"integrity_mode": mode, "io_hashes_bound": hash_io, "timeout_seconds": timeout_seconds},
-    }
-    if args.note:
-        receipt["metadata"]["note"] = args.note
-    if coverage_declared:
-        receipt["metadata"]["smoke_coverage"] = {
-            "model_ids": list(dict.fromkeys(args.covers_model)),
-            "question_ids": list(dict.fromkeys(args.covers_question)),
-            "covered_contract_item_ids": list(dict.fromkeys(args.covers_contract_item)),
+    prev_sigint = None
+    if interrupted:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except (ValueError, OSError):
+            prev_sigint = None
+    try:
+        missing_outputs: list[str] = []
+        output_refs: list[dict[str, Any]] = []
+        for path, _existed_before in output_targets:
+            digest = sha256_file(path) if hash_io and path.is_file() else None
+            output_refs.append(_v2_ref(path, root, role="run_output", digest=digest, critical=hash_io))
+            if not path.is_file():
+                missing_outputs.append(str(path))
+        receipt: dict[str, Any] = {
+            "schema_version": "2.0", "receipt_id": receipt_id, "command_id": command_id,
+            "run_id": args.run_id, "stage": args.stage, "argv": argv, "cwd": str(command_cwd),
+            "exit_code": exit_code, "started_at": started.isoformat(), "finished_at": finished.isoformat(),
+            "duration_s": round((finished - started).total_seconds(), 3), "seed": args.seed,
+            "stdout_path": rel_path(stdout_path, root), "stderr_path": rel_path(stderr_path, root),
+            "input_refs": input_refs, "output_refs": output_refs,
+            "selection": {"selected": selected, "policy": policy_rule} if selected else {"selected": False},
+            "env_note": "environment inherited from parent process; not captured",
+            "metadata": {"integrity_mode": mode, "io_hashes_bound": hash_io, "timeout_seconds": timeout_seconds},
         }
-    if hash_io:
-        receipt["stdout_sha256"] = sha256_file(stdout_path)
-        receipt["stderr_sha256"] = sha256_file(stderr_path)
-    previous_hash = _previous_receipt_hash(root, index_path)
-    if previous_hash is not None:
-        receipt["previous_receipt_hash"] = previous_hash
-    if supersession is not None:
-        predecessor_id, generation = supersession
-        receipt["supersedes_receipt_id"] = predecessor_id
-        receipt["generation"] = generation
-    receipt["execution_host_identity"] = execution_host_identity()
-    if timed_out:
-        receipt["metadata"].update({"outcome": "failed", "failure_reason": "timeout"})
-        if missing_outputs:
-            receipt["metadata"]["missing_outputs"] = missing_outputs
-    elif missing_outputs:
-        receipt["metadata"].update({"outcome": "failed", "failure_reason": "declared_output_missing", "missing_outputs": missing_outputs})
-    else:
-        receipt["metadata"]["outcome"] = "success" if exit_code == 0 else "failed"
-    schema_errors = validate_value(receipt, COMMAND_RECEIPT_SCHEMA)
-    if schema_errors:
-        raise ValueError("generated command receipt violates schema: " + "; ".join(schema_errors))
-    write_json(receipt_path, receipt)
-    if index_path is not None:
-        _append_v2_index(index_path, root=root, run_id=args.run_id, receipt_id=receipt_id,
-                          receipt_path=receipt_path, stage=args.stage, selected=selected,
-                           finished_at=finished.isoformat(), policy_rule=policy_rule,
-                           policy_path=policy_path,
-                           supersedes_receipt_id=receipt.get("supersedes_receipt_id"),
-                           generation=receipt.get("generation"))
+        if args.note:
+            receipt["metadata"]["note"] = args.note
+        if coverage_declared:
+            receipt["metadata"]["smoke_coverage"] = {
+                "model_ids": list(dict.fromkeys(args.covers_model)),
+                "question_ids": list(dict.fromkeys(args.covers_question)),
+                "covered_contract_item_ids": list(dict.fromkeys(args.covers_contract_item)),
+            }
+        if hash_io:
+            receipt["stdout_sha256"] = sha256_file(stdout_path)
+            receipt["stderr_sha256"] = sha256_file(stderr_path)
+        previous_hash = _previous_receipt_hash(root, index_path)
+        if previous_hash is not None:
+            receipt["previous_receipt_hash"] = previous_hash
+        if supersession is not None:
+            predecessor_id, generation = supersession
+            receipt["supersedes_receipt_id"] = predecessor_id
+            receipt["generation"] = generation
+        receipt["execution_host_identity"] = execution_host_identity()
+        if interrupted:
+            receipt["metadata"].update({"outcome": "cancelled", "failure_reason": "interrupted"})
+            if missing_outputs:
+                receipt["metadata"]["missing_outputs"] = missing_outputs
+        elif timed_out:
+            receipt["metadata"].update({"outcome": "failed", "failure_reason": "timeout"})
+            if missing_outputs:
+                receipt["metadata"]["missing_outputs"] = missing_outputs
+        elif missing_outputs:
+            receipt["metadata"].update({"outcome": "failed", "failure_reason": "declared_output_missing", "missing_outputs": missing_outputs})
+        else:
+            receipt["metadata"]["outcome"] = "success" if exit_code == 0 else "failed"
+        schema_errors = validate_value(receipt, COMMAND_RECEIPT_SCHEMA)
+        if schema_errors:
+            raise ValueError("generated command receipt violates schema: " + "; ".join(schema_errors))
+        write_json(receipt_path, receipt)
+        if index_path is not None:
+            _append_v2_index(index_path, root=root, run_id=args.run_id, receipt_id=receipt_id,
+                              receipt_path=receipt_path, stage=args.stage, selected=selected,
+                              finished_at=finished.isoformat(), policy_rule=policy_rule,
+                              policy_path=policy_path,
+                              supersedes_receipt_id=receipt.get("supersedes_receipt_id"),
+                              generation=receipt.get("generation"))
+    finally:
+        if prev_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+            except (ValueError, OSError):
+                pass
+    failure_context = {
+        "stdout_path": str(stdout_path),
+        "stderr_path": str(stderr_path),
+        "stderr_tail": _bounded_tail(stderr_path),
+    }
+    if interrupted:
+        print(json.dumps({"ok": False, "command_id": command_id, "receipt_id": receipt_id,
+                          "exit_code": None, "receipt": str(receipt_path), "index_entry": bool(args.index),
+                          **failure_context,
+                          "errors": ["command interrupted by SIGINT"]}, ensure_ascii=False))
+        return 130
     if timed_out:
         print(json.dumps({"ok": False, "command_id": command_id, "receipt_id": receipt_id,
                           "exit_code": None, "receipt": str(receipt_path), "index_entry": bool(args.index),
+                          **failure_context,
                           "errors": [f"command timed out after {timeout_seconds} seconds"]}, ensure_ascii=False))
         return 124
     if missing_outputs:
         print(json.dumps({"ok": False, "command_id": command_id, "receipt_id": receipt_id, "exit_code": exit_code,
                           "receipt": str(receipt_path), "index_entry": bool(args.index),
+                          **failure_context,
                           "errors": [f"declared output was not produced: {path}" for path in missing_outputs]}, ensure_ascii=False))
         return 3
-    print(json.dumps({"ok": exit_code == 0, "command_id": command_id, "receipt_id": receipt_id,
-                      "exit_code": exit_code, "receipt": str(receipt_path), "index_entry": bool(args.index)}, ensure_ascii=False))
-    return exit_code
+    summary: dict[str, Any] = {
+        "ok": exit_code == 0, "command_id": command_id, "receipt_id": receipt_id,
+        "exit_code": exit_code, "receipt": str(receipt_path), "index_entry": bool(args.index),
+    }
+    if exit_code != 0:
+        summary.update(failure_context)
+    print(json.dumps(summary, ensure_ascii=False))
+    return int(exit_code or 0)
 
 
 def _run_v1(args: argparse.Namespace, root: Path, argv: list[str]) -> int:
@@ -510,11 +762,15 @@ def main() -> int:
     parser.add_argument("--integrity-mode", choices=("sprint", "research", "submission"))
     parser.add_argument("--freeze", action="store_true", help="bind critical I/O for an explicit freeze even in sprint mode")
     parser.add_argument("--supersedes-receipt", help="receipt id of an earlier run superseded by this command")
+    parser.add_argument("--retry", help="receipt id of an earlier v2 run to retry; reloads stage, inputs, outputs, coverage, and command and sets --supersedes-receipt")
     parser.add_argument("--selection-policy", default="first successful run of this stage is selected")
     parser.add_argument("--selected", action="store_true")
-    parser.add_argument("--note", default="")
+    parser.add_argument("--note", default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--timeout", type=int, help="v2 command time limit in seconds")
+    parser.add_argument("--json", action="store_true", help="keep stdout machine-readable by disabling live streaming")
+    parser.add_argument("--quiet", action="store_true", help="disable live streaming of child output")
+    parser.add_argument("--stream", action="store_true", help="force live streaming of child output even when stdout is not a TTY")
     parser.add_argument("--input", action="append", default=[])
     parser.add_argument("--output-artifact", action="append", default=[])
     parser.add_argument("--covers-model", action="append", default=[], help="model id exercised by this smoke command")
@@ -541,17 +797,18 @@ def main() -> int:
             return 2
         print(json.dumps({"ok": not errors, "receipts": receipt_count, "errors": errors}, ensure_ascii=False))
         return 0 if not errors else 1
-    missing = [
-        name for name, value in (("--run-id", args.run_id), ("--stage", args.stage), ("--receipt", args.receipt))
-        if not value
-    ]
-    if missing:
-        print(json.dumps({"ok": False, "errors": [f"{name} is required unless --verify-chain is used" for name in missing]}, ensure_ascii=False))
-        return 2
+    if not args.retry:
+        missing = [
+            name for name, value in (("--run-id", args.run_id), ("--stage", args.stage), ("--receipt", args.receipt))
+            if not value
+        ]
+        if missing:
+            print(json.dumps({"ok": False, "errors": [f"{name} is required unless --verify-chain or --retry is used" for name in missing]}, ensure_ascii=False))
+            return 2
     argv = [part for part in args.argv if part != "--"]
     if argv and argv[0] == "--":
         argv = argv[1:]
-    if not argv:
+    if not argv and not args.retry:
         print(json.dumps({"ok": False, "errors": ["no command given after '--'"]}, ensure_ascii=False))
         return 2
     manifest_path = None
@@ -559,8 +816,12 @@ def main() -> int:
         manifest_path = (root / args.manifest).resolve() if not Path(args.manifest).is_absolute() else Path(args.manifest).resolve()
     use_v2 = bool(args.v2 or (manifest_path is not None and _read_manifest_schema(manifest_path) == "2.0"))
     try:
+        if args.retry and not use_v2:
+            raise ValueError("--retry requires a v2 receipt")
         if args.timeout is not None and not use_v2:
             raise ValueError("--timeout requires a v2 receipt")
+        if not use_v2 and args.note is None:
+            args.note = ""
         return _run_v2(args, root, manifest_path, argv) if use_v2 else _run_v1(args, root, argv)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
