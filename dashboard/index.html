@@ -17,6 +17,9 @@
         --green: #17734d;
         --red: #b73737;
         --amber: #91620c;
+        --warn-bg: #fffbeb;
+        --warn-border: #fde68a;
+        --warn-ink: #78350f;
         --amber-line: #e9c983;
       }
       :root[data-theme="dark"] {
@@ -31,6 +34,9 @@
         --green: #6bd5a1;
         --red: #ff9393;
         --amber: #e7bf69;
+        --warn-bg: #2e2412;
+        --warn-border: #6b4f1d;
+        --warn-ink: #f7d996;
         --amber-line: #6d5524;
       }
       * {
@@ -535,6 +541,10 @@
         border-radius: 16px;
         background: var(--panel);
         align-self: start;
+        position: sticky;
+        top: 24px;
+        max-height: calc(100vh - 48px);
+        overflow-y: auto;
       }
       .question-switch {
         display: flex;
@@ -689,6 +699,116 @@
         background: var(--soft);
         margin: 18px 0;
       }
+      .checkpoint-sub {
+        color: var(--muted);
+        font-size: 12px;
+        margin: -14px 0 14px;
+      }
+      .checkpoint-warning {
+        background: var(--warn-bg);
+        border: 1px solid var(--warn-border);
+        border-radius: 10px;
+        color: var(--warn-ink);
+        font-size: 12px;
+        line-height: 1.55;
+        padding: 10px 12px;
+        margin-bottom: 14px;
+      }
+      .checkpoint-meta {
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 12px;
+        margin-bottom: 14px;
+        display: grid;
+        gap: 6px;
+        font-size: 12px;
+      }
+      .checkpoint-meta-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .checkpoint-meta-row span:last-child {
+        text-align: right;
+        font-weight: 500;
+      }
+      .checkpoint-form {
+        display: grid;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .checkpoint-field label,
+      .checkpoint-field .field-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink);
+        margin-bottom: 4px;
+      }
+      .checkpoint-field input {
+        width: 100%;
+        min-width: 0;
+        background: var(--panel);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 7px 10px;
+        font-size: 13px;
+      }
+      .checkpoint-toggle {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .checkpoint-toggle button {
+        width: 100%;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .checkpoint-hint {
+        color: var(--amber);
+        font-size: 12px;
+        margin-top: 5px;
+      }
+      .checkpoint-preview {
+        background: var(--soft);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+        display: grid;
+        gap: 8px;
+      }
+      .checkpoint-preview-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .checkpoint-preview code {
+        display: block;
+        font-size: 11px;
+        line-height: 1.55;
+        word-break: break-all;
+        white-space: pre-wrap;
+      }
+      .checkpoint-actions {
+        display: grid;
+        gap: 8px;
+      }
+      .checkpoint-actions button {
+        width: 100%;
+        padding: 8px 12px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .checkpoint-note {
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.5;
+        margin-top: 4px;
+      }
       @media (prefers-reduced-motion: reduce) {
         button {
           transition: none;
@@ -704,6 +824,9 @@
           padding: 24px;
         }
         .inspector {
+          position: static;
+          max-height: none;
+          overflow-y: visible;
           border-left: 0;
           border-top: 1px solid var(--line);
           padding: 24px 0;
@@ -829,7 +952,13 @@
         lastFetch = null,
         transportError = "",
         warningsExpanded = true,
-        previewBlob = null;
+        previewBlob = null,
+        checkpointForm = {
+          stage: "",
+          role: "",
+          decision: "approve",
+          note: "",
+        };
       async function readResponseError(res) {
         const text = await res.text();
         if (text) {
@@ -903,6 +1032,104 @@
         S1: ["交付检查", "Submission check"],
       };
       const name = (k) => names[k]?.[lang === "zh" ? 0 : 1] || k;
+      const GATE_ORDER = ["S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1"];
+      function quotePowerShell(value) {
+        return "'" + String(value ?? "").replace(/'/g, "''") + "'";
+      }
+      function quotePosix(value) {
+        const text = String(value ?? "");
+        if (!text) return "''";
+        if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text)) return text;
+        return "'" + text.replace(/'/g, "'\"'\"'") + "'";
+      }
+      function checkpointCommands(stage, role, decision, note) {
+        const argv = [
+          "harness",
+          "checkpoint",
+          "approve",
+          String(stage || "").trim().toLowerCase(),
+          "--project",
+          String(data?.project_root || ""),
+          "--role",
+          String(role || "").trim(),
+          "--decision",
+          decision === "reject" ? "reject" : "approve",
+          "--actor",
+          "human",
+        ];
+        const trimmedNote = String(note || "").trim();
+        if (trimmedNote) argv.push("--note", trimmedNote);
+        return {
+          powershell: "& " + argv.map(quotePowerShell).join(" "),
+          posix: argv.map(quotePosix).join(" "),
+        };
+      }
+      function pendingCheckpoints() {
+        if (Array.isArray(data?.pending_checkpoint_details))
+          return data.pending_checkpoint_details;
+        const blocked = String(data?.first_blocked_gate || "").toUpperCase();
+        const blockedIdx = GATE_ORDER.indexOf(blocked);
+        const gateMap = Object.fromEntries(
+          (data?.gates || []).map((g) => [String(g.gate || "").toUpperCase(), g]),
+        );
+        return (data?.pending_human_checkpoints || []).map((raw) => {
+          const stage = String(raw || "").trim().toLowerCase();
+          const gate = stage.toUpperCase();
+          const gateIdx = GATE_ORDER.indexOf(gate);
+          const gateRow = gateMap[gate] || {};
+          return {
+            stage,
+            gate,
+            gate_state: gateRow.state || "unknown",
+            is_current_blocked: Boolean(blocked) && gate === blocked,
+            earlier_blocked_gate:
+              blockedIdx >= 0 && gateIdx >= 0 && blockedIdx < gateIdx
+                ? blocked
+                : null,
+            prior_decision: gateRow.human_checkpoint || null,
+            prior_decided_by: gateRow.checkpoint_by || null,
+            prior_actor_class: gateRow.checkpoint_actor || null,
+            prior_decided_at: null,
+            history_count: gateRow.human_checkpoint ? 1 : 0,
+          };
+        });
+      }
+      function checkpointStageTitle(cp) {
+        const label = names[cp.gate] ? name(cp.gate) : "";
+        return label ? `${cp.gate} · ${label}` : cp.gate;
+      }
+      function checkpointRowStatus(cp) {
+        if (cp.is_current_blocked)
+          return tr("受阻 Gate · 待确认", "Blocked gate · pending");
+        if (cp.earlier_blocked_gate)
+          return tr("后续 Gate · 待确认", "Later gate · pending");
+        return tr("待人工确认", "Ready · pending");
+      }
+      function checkpointRowSubtitle(cp) {
+        let base = cp.is_current_blocked
+          ? tr(
+              "当前阶段等待人工确认",
+              "Current stage awaiting human checkpoint",
+            )
+          : cp.earlier_blocked_gate
+            ? tr(
+                `上游 Gate ${cp.earlier_blocked_gate} 仍受阻`,
+                `Earlier gate ${cp.earlier_blocked_gate} is blocked`,
+              )
+            : tr(
+                "等待人工确认以推进 Gate",
+                "Awaiting human checkpoint to advance gate",
+              );
+        if (cp.prior_decision)
+          base +=
+            " · " +
+            tr("先前记录：", "Prior: ") +
+            cp.prior_decision +
+            " (" +
+            (cp.prior_actor_class || "human") +
+            ")";
+        return base;
+      }
       const artifactURL = (a, download = false) =>
         "/api/artifact?id=" +
         encodeURIComponent(a.artifact_id) +
@@ -1074,7 +1301,21 @@
                 b.next_action,
               ),
             ) +
-            `<div class="section-head"><h2>${tr("待人工确认", "Pending human decisions")}</h2></div><p class="muted">${esc((data.pending_human_checkpoints || []).join(" · ") || tr("暂无待确认项", "None reported"))}</p><p class="muted small">${tr("先处理当前 Gate 的证据诊断；后续人工确认不代表现在应批准。", "Resolve current gate evidence first. Later decisions are not instructions to approve now.")}</p>`;
+            (() => {
+              const checkpoints = pendingCheckpoints();
+              return (
+                `<div class="section-head"><h2>${tr("待人工确认", "Pending human decisions")}</h2><span class="muted small">${checkpoints.length} ${tr("项待确认", "pending")}</span></div>` +
+                (checkpoints.length
+                  ? `<div class="rows">${checkpoints
+                      .map(
+                        (cp) =>
+                          `<button class="row" data-kind="checkpoint" data-id="${esc(cp.stage)}" aria-pressed="${selection?.kind === "checkpoint" && selection.id === cp.stage}"><div class="row-title"><b>${esc(checkpointStageTitle(cp))}</b><span class="small muted">${esc(checkpointRowStatus(cp))}</span></div><p>${esc(checkpointRowSubtitle(cp))}</p></button>`,
+                      )
+                      .join("")}</div>`
+                  : `<div class="empty">${tr("暂无待确认项。", "No pending human decisions.")}</div>`) +
+                `<p class="muted small" style="margin-top:10px">${tr("先处理当前 Gate 的证据诊断；后续人工确认不代表现在应批准。", "Resolve current gate evidence first. Later decisions are not instructions to approve now.")}</p>`
+              );
+            })();
         } else if (view === "outcomes") {
           renderOutcomes();
         } else if (view === "runs") {
@@ -1251,7 +1492,58 @@
               ? `<p class="muted">${tr("选择小问查看验证和写作边界；点击图卡查看大图与生图 prompt。", "Select a question for validation and writing boundaries, or a figure for preview and generation prompt.")}</p>`
               : "",
           title = tr("工作详情", "Work details");
-        if (selected?.kind === "issue") {
+        if (selected?.kind === "checkpoint") {
+          const cp = pendingCheckpoints().find((c) => c.stage === selected.id);
+          title = tr("人工确认决策", "Checkpoint decision");
+          if (!cp) {
+            body = `<p class="muted">${tr("该确认项已不再处于待确认状态。", "This checkpoint is no longer pending.")}</p>`;
+          } else {
+            if (checkpointForm.stage !== cp.stage) {
+              checkpointForm.stage = cp.stage;
+              checkpointForm.decision = "approve";
+              checkpointForm.note = "";
+            }
+            const roleTrimmed = checkpointForm.role.trim();
+            const previewRole = roleTrimmed || "<role>";
+            const cmds = checkpointCommands(
+              cp.stage,
+              previewRole,
+              checkpointForm.decision,
+              checkpointForm.note,
+            );
+            const warningText = cp.is_current_blocked
+              ? tr(
+                  `当前 Gate ${cp.gate} 处于受阻状态。请先补齐 Gate 证据再批准。`,
+                  `Gate ${cp.gate} is currently blocked. Resolve gate evidence before approving.`,
+                )
+              : cp.earlier_blocked_gate
+                ? tr(
+                    `上游 Gate ${cp.earlier_blocked_gate} 仍处于受阻状态。现在批准 ${cp.gate} 不会解除 ${cp.earlier_blocked_gate} 的阻断。`,
+                    `Earlier gate ${cp.earlier_blocked_gate} is currently blocked. Approving ${cp.gate} now does not unblock ${cp.earlier_blocked_gate}.`,
+                  )
+                : "";
+            const priorSummary = cp.prior_decision
+              ? `${cp.prior_decision}${cp.prior_decided_by ? " · " + cp.prior_decided_by : ""} (${cp.prior_actor_class || "human"})`
+              : tr("暂无记录", "None recorded");
+            body =
+              `<p class="checkpoint-sub">${esc(checkpointStageTitle(cp))}</p>` +
+              (warningText
+                ? `<div class="checkpoint-warning" role="alert">${esc(warningText)}</div>`
+                : "") +
+              `<div class="checkpoint-meta">` +
+              `<div class="checkpoint-meta-row"><span class="muted">${tr("Gate 状态：", "Gate status:")}</span><span>${esc(word(cp.gate_state))}</span></div>` +
+              `<div class="checkpoint-meta-row"><span class="muted">${tr("先前记录：", "Prior decision:")}</span><span>${esc(priorSummary)}</span></div>` +
+              `<div class="checkpoint-meta-row"><span class="muted">${tr("执行者类别：", "Actor class:")}</span><span>${esc(tr("human（由 Harness 强制）", "human (enforced by Harness)"))}</span></div>` +
+              `</div>` +
+              `<form class="checkpoint-form" onsubmit="return false;">` +
+              `<div class="checkpoint-field"><label for="checkpoint-role">${tr("决策角色", "Deciding role")}</label><input id="checkpoint-role" type="text" required placeholder="${esc(tr("例如：队长 或 lead-modeler", "e.g. lead-modeler"))}" value="${esc(checkpointForm.role)}" /><p id="checkpoint-role-hint" class="checkpoint-hint"${roleTrimmed ? ' hidden' : ""}>${esc(tr("请填写非空决策角色；Harness 会拒绝空的 --role。", "Enter a non-empty role; Harness rejects an empty --role."))}</p></div>` +
+              `<div class="checkpoint-field"><span class="field-label">${tr("决策", "Decision")}</span><div class="checkpoint-toggle"><button type="button" data-checkpoint-decision="approve" aria-pressed="${checkpointForm.decision === "approve"}" class="${checkpointForm.decision === "approve" ? "primary" : ""}">${tr("批准", "Approve")}</button><button type="button" data-checkpoint-decision="reject" aria-pressed="${checkpointForm.decision === "reject"}" class="${checkpointForm.decision === "reject" ? "primary" : ""}">${tr("拒绝", "Reject")}</button></div></div>` +
+              `<div class="checkpoint-field"><label for="checkpoint-note">${tr("备注（可选）", "Note (optional)")}</label><input id="checkpoint-note" type="text" placeholder="${esc(tr("批准或拒绝原因", "Reason for approval or rejection"))}" value="${esc(checkpointForm.note)}" /></div>` +
+              `</form>` +
+              `<div class="checkpoint-preview"><div><div class="checkpoint-preview-label">PowerShell</div><code id="checkpoint-cmd-ps">${esc(cmds.powershell)}</code></div><div><div class="checkpoint-preview-label">bash</div><code id="checkpoint-cmd-posix">${esc(cmds.posix)}</code></div></div>` +
+              `<div class="checkpoint-actions"><button type="button" id="copy-checkpoint-ps" class="primary" data-copy="checkpoint-ps"${roleTrimmed ? "" : " disabled"}>${tr("复制 PowerShell 命令", "Copy PowerShell command")}</button><button type="button" id="copy-checkpoint-posix" data-copy="checkpoint-posix"${roleTrimmed ? "" : " disabled"}>${tr("复制 bash 命令", "Copy bash command")}</button><p class="checkpoint-note">${esc(tr("复制不会记录决策。请在终端中运行该命令。", "Copying does not record a decision. Run the command in your terminal."))}</p></div>`;
+          }
+        } else if (selected?.kind === "issue") {
           const b = data.blockers?.[selected.id];
           if (b)
             body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")}</button><button data-copy="posix">${tr("复制 bash 复查", "Copy bash recheck")}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")}</button>` : ""}</div>`;
@@ -1374,6 +1666,26 @@
             }
           };
       }
+      function updateCheckpointPreview() {
+        if (selection?.kind !== "checkpoint") return;
+        const roleTrimmed = checkpointForm.role.trim();
+        const cmds = checkpointCommands(
+          selection.id,
+          roleTrimmed || "<role>",
+          checkpointForm.decision,
+          checkpointForm.note,
+        );
+        if ($("checkpoint-cmd-ps"))
+          $("checkpoint-cmd-ps").textContent = cmds.powershell;
+        if ($("checkpoint-cmd-posix"))
+          $("checkpoint-cmd-posix").textContent = cmds.posix;
+        if ($("checkpoint-role-hint"))
+          $("checkpoint-role-hint").hidden = Boolean(roleTrimmed);
+        if ($("copy-checkpoint-ps"))
+          $("copy-checkpoint-ps").disabled = !roleTrimmed;
+        if ($("copy-checkpoint-posix"))
+          $("copy-checkpoint-posix").disabled = !roleTrimmed;
+      }
       function checkCommand() {
         const gate = String(data?.first_blocked_gate || "").toUpperCase(),
           root = String(data?.project_root || "").replace(/'/g, "''");
@@ -1383,10 +1695,57 @@
       }
       document.addEventListener("click", async (e) => {
         const b = e.target.closest(
-          "[data-view],[data-kind],[data-filter],[data-copy]",
+          "[data-view],[data-kind],[data-filter],[data-copy],[data-checkpoint-decision]",
         );
         if (!b) return;
+        if (b.dataset.checkpointDecision) {
+          checkpointForm.decision =
+            b.dataset.checkpointDecision === "reject" ? "reject" : "approve";
+          document
+            .querySelectorAll("[data-checkpoint-decision]")
+            .forEach((btn) => {
+              const active =
+                btn.dataset.checkpointDecision === checkpointForm.decision;
+              btn.setAttribute("aria-pressed", String(active));
+              btn.classList.toggle("primary", active);
+            });
+          updateCheckpointPreview();
+          return;
+        }
         if (b.dataset.copy) {
+          if (
+            b.dataset.copy === "checkpoint-ps" ||
+            b.dataset.copy === "checkpoint-posix"
+          ) {
+            const roleTrimmed = checkpointForm.role.trim();
+            if (!roleTrimmed || selection?.kind !== "checkpoint") return;
+            const cmds = checkpointCommands(
+              selection.id,
+              roleTrimmed,
+              checkpointForm.decision,
+              checkpointForm.note,
+            );
+            const text =
+              b.dataset.copy === "checkpoint-posix"
+                ? cmds.posix
+                : cmds.powershell;
+            try {
+              await navigator.clipboard.writeText(text);
+              $("notice").textContent =
+                b.dataset.copy === "checkpoint-posix"
+                  ? tr(
+                      "已复制 bash 确认命令",
+                      "bash checkpoint command copied",
+                    )
+                  : tr(
+                      "已复制 PowerShell 确认命令",
+                      "PowerShell checkpoint command copied",
+                    );
+            } catch {
+              $("notice").textContent = text;
+            }
+            return;
+          }
           let copiedText = "";
           try {
             const selectedIssue =
@@ -1449,6 +1808,12 @@
           render();
           $("search").focus();
           $("search").setSelectionRange(start, start);
+        } else if (e.target.id === "checkpoint-role") {
+          checkpointForm.role = e.target.value;
+          updateCheckpointPreview();
+        } else if (e.target.id === "checkpoint-note") {
+          checkpointForm.note = e.target.value;
+          updateCheckpointPreview();
         }
       });
       async function refresh() {
