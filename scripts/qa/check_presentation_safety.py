@@ -15,7 +15,6 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import load_structured, rel_path, resolve_path  # noqa: E402
-from latex.generate_values_tex import format_value  # noqa: E402
 from qa.check_formula_replay import UnsafeExpression, evaluate_numeric_expression  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 

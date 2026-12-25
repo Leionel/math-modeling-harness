@@ -210,6 +210,16 @@ _M1_GROUP_ORDER = (
     "other",
 )
 
+_GATE_NEXT_ACTIONS: dict[str, str] = {
+    "m1": "fill 00_PROJECT_BRIEF.md and .harness/authoring/model_contract.yaml, run `harness prepare M1`, then rerun `harness check M1`",
+    "p1": "run a smoke execution with `harness execute --stage smoke -- <command>`, then rerun `harness check P1`",
+    "p2": "run full execution and validation, freeze results with `harness freeze --kind results`, then rerun `harness check P2`",
+    "w1": "complete paper/00_PAPER_PLAN.md and run `harness prepare W1`, then rerun `harness check W1`",
+    "w2": "run `harness prepare W2` and `harness review`, then rerun `harness check W2`",
+    "s1": "run `harness prepare S1` and `harness submit check`, then rerun `harness check S1`",
+    "f1": "freeze the submission package with `harness freeze --kind submission`, then rerun `harness check F1`",
+}
+
 
 def _classify_m1_error(message: str) -> str:
     lower = message.lower()
@@ -256,13 +266,16 @@ def _next_action(
             if "environment dependencies" in grouped:
                 primary = f"install missing M1 environment dependencies (`harness doctor{proj_arg} --stage M1`)"
             elif "model contract" in grouped:
-                primary = f"author and compile the M1 model contract (`harness model{proj_arg}`)"
+                primary = f"fill 00_PROJECT_BRIEF.md and compile the M1 model contract (`harness model{proj_arg}` and `harness prepare M1{proj_arg}`)"
             elif "official rules" in grouped:
                 primary = f"update competition_profile.json with official rules, then run `harness check M1{proj_arg}`"
             elif "human checkpoint" in grouped:
                 primary = f"approve the M1 human checkpoint (`harness checkpoint approve m1{proj_arg} --role <role> --decision approve`)"
         if primary is None:
-            primary = f"produce the missing evidence for {gate_label} and rerun `harness check {gate_label}{proj_arg}`"
+            primary = _GATE_NEXT_ACTIONS.get(
+                gate_key,
+                f"produce the missing evidence for {gate_label} and rerun `harness check {gate_label}{proj_arg}`",
+            )
     elif stale:
         primary = "refresh or rerun stale artifacts, then recheck the first blocked Gate"
     elif pending:
@@ -656,7 +669,7 @@ def artifact_view(root: Path, artifact_id: str, manifest_raw: str | None = None)
     }, (0 if ok else 1)
 
 
-def _human(report: Mapping[str, Any]) -> str:
+def _human(report: Mapping[str, Any], *, show_all: bool = False) -> str:
     lines = [
         f"project: {report.get('project_id')}  run: {report.get('run_id')}  status: {report.get('status')}",
         f"schema: {report.get('schema_version')}  preset: {report.get('preset', report.get('phase', 'legacy'))}",
@@ -716,22 +729,15 @@ def _human(report: Mapping[str, Any]) -> str:
             preview = items[0]
             extra = f" (+{len(items) - 1} more)" if len(items) > 1 else ""
             lines.append(f"  - {category} ({len(items)}): {preview}{extra}")
-        if isinstance(failures, Mapping):
-            other_items = [
-                item for item in failures.get("items", [])
-                if isinstance(item, Mapping)
-                and not (item.get("source") == "gate" and item.get("id") == "m1")
-                and item.get("source") != "checkpoint"
-            ]
-            if other_items:
-                lines.append(f"other issues: {len(other_items)} item(s)")
-                for item in other_items[:5]:
-                    lines.append(f"  - [{item.get('severity')}] {item.get('source')}: {item.get('message')}")
-    elif isinstance(failures, Mapping) and failures.get("count"):
+    if isinstance(failures, Mapping) and failures.get("count"):
+        items = [item for item in failures.get("items", []) if isinstance(item, Mapping)]
         lines.append(f"failures summary: {failures['count']} actionable item(s)")
-        for item in failures.get("items", [])[:8]:
-            if isinstance(item, Mapping):
-                lines.append(f"  - [{item.get('severity')}] {item.get('source')}: {item.get('message')}")
+        limit = len(items) if show_all else 8
+        for item in items[:limit]:
+            lines.append(f"  - [{item.get('severity')}] {item.get('source')}: {item.get('message')}")
+        hidden = len(items) - limit
+        if hidden > 0:
+            lines.append(f"  ... and {hidden} more item(s) hidden; rerun with --all or --json to see all {len(items)} items")
     lines.append(f"next action: {report.get('next_action')}")
     return "\n".join(lines)
 
@@ -741,10 +747,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--all", action="store_true", help="show all failure items without truncation")
     args = parser.parse_args(argv)
     root = Path(args.project_root).resolve()
     report, code = status_result(root, args.manifest)
-    print(json.dumps(report, ensure_ascii=False) if args.json else _human(report))
+    print(json.dumps(report, ensure_ascii=False) if args.json else _human(report, show_all=args.all))
     return code
 
 
