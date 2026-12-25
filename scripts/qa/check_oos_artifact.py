@@ -7,6 +7,7 @@ import argparse
 import csv
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -157,14 +158,14 @@ def evaluate_oos(
     return errors
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--require-design", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.project_root).resolve()
     artifact_path = resolve_path(args.artifact, root).resolve()
     errors: list[str] = []

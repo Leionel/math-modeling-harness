@@ -8,6 +8,7 @@ import json
 import math
 import sys
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,6 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import load_structured, rel_path, resolve_path  # noqa: E402
-from latex.generate_values_tex import format_value  # noqa: E402
 from qa.check_formula_replay import UnsafeExpression, evaluate_numeric_expression  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 
@@ -139,13 +139,13 @@ def evaluate_presentation_safety(
     return errors, warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--presentation-contract", required=True)
     parser.add_argument("--frozen-results", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     presentation_path = resolve_path(args.presentation_contract, root).resolve()

@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,7 +31,7 @@ CATEGORIES = {
 }
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paper-plan", required=True)
     parser.add_argument("--frozen-results", required=True)
@@ -39,7 +40,7 @@ def main() -> int:
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--force", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     plan_path = resolve_path(args.paper_plan, root).resolve()
