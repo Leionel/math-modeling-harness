@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -35,12 +36,6 @@ def _strip_latex_comments(text: str) -> str:
     return re.sub(r"(?<!\\)%[^\r\n]*", "", text)
 
 
-def _strip_invisible_comments(text: str) -> str:
-    """Remove TeX and Markdown/HTML comments that cannot reach rendered prose."""
-
-    return re.sub(r"<!--.*?-->", "", _strip_latex_comments(text), flags=re.DOTALL)
-
-
 def _load_tex_tree(path: Path, project_root: Path | None = None) -> str:
     """Expand the same project-contained source used by the other paper checks."""
     return load_tex_source(path, project_root or path.parent).text
@@ -64,7 +59,7 @@ def _strength_marker_is_qualified(text: str, marker: str) -> bool:
         return False
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--writer-package", required=True)
     parser.add_argument("--draft", required=True)
@@ -80,7 +75,7 @@ def main() -> int:
         help="Make declared minimum_words spans blocking for an explicitly requested legacy check.",
     )
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.enforce_minimum_words and not args.require_first_draft_coverage:
         print("ERROR: --enforce-minimum-words requires --require-first-draft-coverage", file=sys.stderr)
         return 2

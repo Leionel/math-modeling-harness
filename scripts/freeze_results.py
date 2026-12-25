@@ -148,7 +148,7 @@ def inspect_validation_reports(
         rows = expected["obligations"]
         report_ref = {"path": rel_path(path, root), "sha256": sha256_file(path)}
         snapshots.append(report_ref)
-        for index, row in enumerate(rows):
+        for row in rows:
             obligation_id = row.get("obligation_id")
             if obligation_id in verdicts:
                 raise ValueError(f"validation obligation appears in more than one report: {obligation_id}")
@@ -165,21 +165,6 @@ def inspect_validation_reports(
         raise ValueError(f"validation reports contain undeclared obligation(s): {', '.join(extra)}")
     frozen_obligations = [verdicts[key] for key in sorted(verdicts)]
     return snapshots, frozen_obligations, validation_verdict([row["status"] for row in frozen_obligations])
-
-
-def _receipt_path_from_index(index: Any, root: Path, receipt_id: str) -> Path | None:
-    if not isinstance(index, dict):
-        return None
-    rows = index.get("receipts") if index.get("schema_version") == "2.0" else index.get("runs")
-    if not isinstance(rows, list):
-        return None
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        candidate = row.get("receipt_id") or row.get("command_id")
-        if str(candidate) == receipt_id and isinstance(row.get("receipt_path"), str):
-            return resolve_path(row["receipt_path"], root).resolve()
-    return None
 
 
 def _verify_v2_receipt(
