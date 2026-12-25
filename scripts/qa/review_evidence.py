@@ -213,6 +213,16 @@ def discover_review_reports(root: Path) -> list[tuple[dict[str, Any], Path]]:
     return reports
 
 
+def safe_run_component(run_id: str) -> str:
+    """Encode a logical run id as one collision-resistant path component."""
+
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", run_id).strip(".") or "run"
+    if cleaned != run_id:
+        suffix = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+        cleaned = f"{cleaned[:48]}-{suffix}"
+    return cleaned[:64]
+
+
 def _current_run_scan_errors(root: Path, run_id: str | None) -> list[str]:
     """Surface malformed current-run evidence instead of silently falling
     back to an older passing report."""
@@ -223,10 +233,7 @@ def _current_run_scan_errors(root: Path, run_id: str | None) -> list[str]:
     if not review_dir.is_dir():
         return []
     errors: list[str] = []
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", run_id).strip(".") or "run"
-    if cleaned != run_id:
-        cleaned = f"{cleaned[:48]}-{hashlib.sha256(run_id.encode('utf-8')).hexdigest()[:8]}"
-    marker = f"-{cleaned[:64]}-"
+    marker = f"-{safe_run_component(run_id)}-"
     for path in sorted(review_dir.glob("*.json")):
         if not path.name.startswith(REVIEW_PERSPECTIVES):
             continue

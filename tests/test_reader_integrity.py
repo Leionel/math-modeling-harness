@@ -112,7 +112,7 @@ Visible AU-Q1-FORM and LOC-AU-Q1-F.
             with (
                 patch.object(sys, "argv", argv),
                 patch.object(check_math_pdf_consistency, "_validate_document", return_value=({}, [], "test")),
-                patch.object(check_math_pdf_consistency, "_extract_text", return_value=("Visible C-REGISTERED", None)),
+                patch.object(check_math_pdf_consistency, "extract_pdf_text", return_value=("Visible C-REGISTERED", None)),
                 contextlib.redirect_stdout(stdout),
             ):
                 code = check_math_pdf_consistency.main()

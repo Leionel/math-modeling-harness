@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,28 +16,11 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 from _common import load_structured, rel_path, resolve_path  # noqa: E402
 from qa.check_formula_replay import evaluate_formula_replay  # noqa: E402
 from qa.check_scope_consistency import evaluate_scope_consistency  # noqa: E402
-from qa.reader_integrity import collect_registered_internal_ids, exposed_identifiers  # noqa: E402
+from qa.reader_integrity import collect_registered_internal_ids, exposed_identifiers, extract_pdf_text  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 
 
 MODEL_SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "model_contract.schema.json"
-
-
-def _extract_text(pdf_path: Path) -> tuple[str, str | None]:
-    executable = shutil.which("pdftotext")
-    if executable is None:
-        return "", "pdftotext is unavailable"
-    result = subprocess.run(
-        [executable, "-layout", str(pdf_path), "-"],
-        text=True,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    if result.returncode != 0:
-        return "", result.stderr.strip() or result.stdout.strip() or "pdftotext failed"
-    return result.stdout, None
 
 
 def _source_files(source_path: Path) -> list[Path]:
@@ -157,7 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "source_not_newer_than_pdf": newest_source <= pdf_mtime + 1.0,
                 }
         if pdf_path.is_file():
-            pdf_text, extraction_error = _extract_text(pdf_path)
+            pdf_text, extraction_error = extract_pdf_text(pdf_path)
             if extraction_error:
                 errors.append(extraction_error)
             else:
