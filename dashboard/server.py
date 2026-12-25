@@ -45,20 +45,58 @@ def _tool(root: Path, name: str, **arguments: Any) -> dict[str, Any]:
     return envelope.get("structuredContent") or {"errors": ["tool returned no structured content"]}
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def _rel_path(root: Path | None, path: Path) -> str:
+    if root is not None:
+        try:
+            return path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            pass
+    return path.as_posix()
+
+
+def _read_json(
+    path: Path,
+    *,
+    root: Path | None = None,
+    warnings: list[dict[str, str]] | None = None,
+    scope: str = "",
+) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    rel = _rel_path(root, path)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if warnings is not None:
+            warnings.append({"path": rel, "error": str(exc), "scope": scope})
         return {}
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        if warnings is not None:
+            warnings.append({"path": rel, "error": "expected a JSON object", "scope": scope})
+        return {}
+    return value
 
 
-def _snapshot_context(root: Path) -> dict[str, Any]:
+def _snapshot_context(
+    root: Path,
+    warnings: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """Read control files, receipts, and reviews once for a single snapshot request."""
     resolved_root = root.resolve()
-    manifest = _read_json(resolve_control_path(root, "run_manifest.json"))
-    run_index = _read_json(resolve_control_path(root, "run_index.json"))
+    manifest = _read_json(
+        resolve_control_path(root, "run_manifest.json"),
+        root=root,
+        warnings=warnings,
+        scope="manifest",
+    )
+    run_index = _read_json(
+        resolve_control_path(root, "run_index.json"),
+        root=root,
+        warnings=warnings,
+        scope="receipts",
+    )
     receipts: dict[str, dict[str, Any]] = {}
+    failed_receipts: set[str] = set()
     raw_entries = run_index.get("receipts", [])
     if isinstance(raw_entries, list):
         for entry in raw_entries:
@@ -70,31 +108,43 @@ def _snapshot_context(root: Path) -> dict[str, Any]:
             receipt_path = (root / raw_path).resolve()
             if not mcp_server.is_within(receipt_path, resolved_root):
                 continue
-            receipts[raw_path] = _read_json(receipt_path)
+            before = len(warnings) if warnings is not None else 0
+            receipt = _read_json(receipt_path, root=root, warnings=warnings, scope="receipts")
+            receipts[raw_path] = receipt
+            if warnings is not None and len(warnings) > before:
+                failed_receipts.add(raw_path)
     reviews: list[tuple[Path, dict[str, Any]]] = []
     for path in sorted((root / "reports" / "review").glob("*.json")):
         if not mcp_server.is_within(path.resolve(), resolved_root):
             continue
-        reviews.append((path, _read_json(path)))
+        reviews.append((path, _read_json(path, root=root, warnings=warnings, scope="reviews")))
     return {
         "manifest": manifest,
         "run_index": run_index,
         "receipts": receipts,
+        "failed_receipts": failed_receipts,
         "reviews": reviews,
     }
 
 
 def _receipts(
     root: Path,
+    warnings: list[dict[str, str]] | None = None,
     *,
     run_index: dict[str, Any] | None = None,
     receipts: dict[str, dict[str, Any]] | None = None,
+    failed_receipts: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     resolved_root = root.resolve()
     index = (
         run_index
         if run_index is not None
-        else _read_json(resolve_control_path(root, "run_index.json"))
+        else _read_json(
+            resolve_control_path(root, "run_index.json"),
+            root=root,
+            warnings=warnings,
+            scope="receipts",
+        )
     )
     selected_ids = set(
         (index.get("selection") or {}).get("selected_receipt_ids", [])
@@ -107,10 +157,15 @@ def _receipts(
         receipt_path = (root / raw_path).resolve()
         if not mcp_server.is_within(receipt_path, resolved_root):
             continue
+        if failed_receipts is not None and raw_path in failed_receipts:
+            continue
         if receipts is not None and raw_path in receipts:
             receipt = receipts[raw_path]
         else:
-            receipt = _read_json(receipt_path)
+            before = len(warnings) if warnings is not None else 0
+            receipt = _read_json(receipt_path, root=root, warnings=warnings, scope="receipts")
+            if warnings is not None and len(warnings) > before:
+                continue
         rows.append({
             "receipt_id": entry.get("receipt_id"),
             "stage": entry.get("stage") or receipt.get("stage"),
@@ -126,13 +181,14 @@ def _receipts(
 
 def _reviews(
     root: Path,
+    warnings: list[dict[str, str]] | None = None,
     *,
     reviews: list[tuple[Path, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     resolved_root = root.resolve()
     if reviews is None:
         review_items = [
-            (path, _read_json(path))
+            (path, _read_json(path, root=root, warnings=warnings, scope="reviews"))
             for path in sorted((root / "reports" / "review").glob("*.json"))
             if mcp_server.is_within(path.resolve(), resolved_root)
         ]
@@ -208,7 +264,8 @@ def snapshot(root: Path) -> dict[str, Any]:
 
     _narrow_mcp_roots(root.resolve())
     state = _tool(root, "get_run_state", include_artifacts=True)
-    ctx = _snapshot_context(root)
+    warnings: list[dict[str, str]] = []
+    ctx = _snapshot_context(root, warnings=warnings)
     manifest = ctx["manifest"]
     artifact_rows = state.get("artifacts") or []
     artifact_errors = state.get("artifact_errors") or []
@@ -220,20 +277,38 @@ def snapshot(root: Path) -> dict[str, Any]:
         figure_errors = [str(exc)]
     gates = [str(name).lower() for name in (state.get("gates_passed") or [])]
     blocked = str(state.get("first_blocked_gate") or "").lower()
-    receipts = _receipts(root, run_index=ctx["run_index"], receipts=ctx["receipts"])
-    reviews = _reviews(root, reviews=ctx["reviews"])
+    receipts = _receipts(
+        root,
+        warnings=warnings,
+        run_index=ctx["run_index"],
+        receipts=ctx["receipts"],
+        failed_receipts=ctx["failed_receipts"],
+    )
+    reviews = _reviews(root, warnings=warnings, reviews=ctx["reviews"])
+    source_errors: list[str] = [
+        f"{item['path']}: {item['error']}"
+        for item in warnings
+        if item.get("scope") in {"receipts", "reviews"}
+    ]
     try:
         user_sources = source_catalog(
             root,
+            errors=source_errors,
             verify_digests=False,
             run_index=ctx["run_index"],
             receipts=ctx["receipts"],
             reviews=ctx["reviews"],
         )
-        source_errors = []
     except (OSError, ValueError, TypeError) as exc:
         user_sources = []
-        source_errors = [str(exc)]
+        source_errors.append(str(exc))
+    seen_paths = {item["path"] for item in warnings}
+    for err in source_errors:
+        if ": " in err:
+            err_path, err_msg = err.split(": ", 1)
+            if err_path and err_path not in seen_paths:
+                seen_paths.add(err_path)
+                warnings.append({"path": err_path, "error": err_msg, "scope": "sources"})
     control = manifest.get("control") if isinstance(manifest.get("control"), dict) else {}
     mode_history = [row for row in control.get("operator_mode_history", []) if isinstance(row, dict)]
     checkpoints: dict[str, dict[str, Any]] = {}
@@ -299,6 +374,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "figures": figures,
         "figure_errors": figure_errors,
         "source_errors": source_errors,
+        "warnings": warnings,
     }
 
 
@@ -425,19 +501,33 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"dashboard: {format % args}\n")
 
 
+def _validate_project(project: Path) -> Path | None:
+    resolved = project.resolve()
+    if not resolved.exists():
+        print(f"error: project directory does not exist: {resolved}", file=sys.stderr)
+        return None
+    if not resolved.is_dir():
+        print(f"error: project path is not a directory: {resolved}", file=sys.stderr)
+        return None
+    return resolved
+
+
 def serve(project: Path, port: int, host: str = "127.0.0.1") -> int:
+    resolved = _validate_project(project)
+    if resolved is None:
+        return 2
     allowed = os.environ.get(ALLOWED_ROOTS_ENV, "")
     roots = [Path(item).expanduser().resolve() for item in allowed.split(os.pathsep) if item.strip()]
-    if roots and project.resolve() not in roots:
+    if roots and resolved not in roots:
         print(
             f"refusing to serve {project}: not in {ALLOWED_ROOTS_ENV} "
             f"({allowed!r}); unset it to serve any single explicit project",
             file=sys.stderr,
         )
         return 2
-    Handler.root = project.resolve()
+    Handler.root = resolved
     server = ThreadingHTTPServer((host, port), Handler)
-    print(f"harness console: http://{host}:{server.server_address[1]}/  project={project}")
+    print(f"harness console: http://{host}:{server.server_address[1]}/  project={resolved}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -454,10 +544,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--snapshot", action="store_true", help="print one snapshot and exit")
     args = parser.parse_args(argv)
+    resolved = _validate_project(args.project)
+    if resolved is None:
+        return 2
     if args.snapshot:
-        print(json.dumps(snapshot(args.project.resolve()), ensure_ascii=False, indent=2))
+        print(json.dumps(snapshot(resolved), ensure_ascii=False, indent=2))
         return 0
-    return serve(args.project.resolve(), args.port, args.host)
+    return serve(resolved, args.port, args.host)
 
 
 if __name__ == "__main__":
