@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from views.question_assets import figure_catalog  # noqa: E402
+from views.question_assets import figure_catalog, resolve_figure_preview  # noqa: E402
 from tests import test_dashboard as dashboard  # noqa: E402
 from tests.test_illustration_execution import BRIEF  # noqa: E402
 
@@ -146,3 +146,70 @@ class QuestionAssetsTest(unittest.TestCase):
             self.assertEqual(
                 response.headers["Content-Type"], "application/octet-stream"
             )
+
+    def test_figure_route_uses_direct_lookup_without_catalog_scan_or_hashing(self):
+        record = self.project / "figures/FIG-MECH/illustration.json"
+        record.write_text(
+            json.dumps(
+                {
+                    "figure_id": "FIG-MECH",
+                    "generated": {"path": "atlas.png", "sha256": "0" * 64},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.addCleanup(record.unlink)
+        with (
+            patch(
+                "views.question_assets.figure_catalog",
+                side_effect=AssertionError("full figure catalog scan"),
+            ) as catalog,
+            patch(
+                "views.question_assets.sha256_file",
+                side_effect=AssertionError("unrelated figure hash"),
+            ) as hasher,
+            patch(
+                "views.question_assets.build_generation_prompt",
+                side_effect=AssertionError("prompt build on preview"),
+            ) as prompt_builder,
+        ):
+            status, content = self.get("/api/figure?id=FIG-MECH&file=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(content, b"test preview bytes")
+        catalog.assert_not_called()
+        hasher.assert_not_called()
+        prompt_builder.assert_not_called()
+
+    def test_resolve_figure_preview_handles_brief_only_and_invalid_ids(self):
+        brief_only = self.project / "figures/FIG-BRIEF/brief.md"
+        brief_only.parent.mkdir(parents=True, exist_ok=True)
+        brief_only.write_text("# draft brief", encoding="utf-8")
+        gen = self.project / "figures/FIG-BRIEF/generated.png"
+        gen.write_bytes(b"brief only bytes")
+        rec = self.project / "figures/FIG-BRIEF/illustration.json"
+        rec.write_text(
+            json.dumps(
+                {
+                    "figure_id": "FIG-BRIEF",
+                    "generated": {
+                        "path": "figures/FIG-BRIEF/generated.png",
+                        "sha256": "0" * 64,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.addCleanup(
+            lambda: brief_only.parent.rmdir() if brief_only.parent.is_dir() else None
+        )
+        self.addCleanup(rec.unlink)
+        self.addCleanup(gen.unlink)
+        self.addCleanup(brief_only.unlink)
+
+        resolved = resolve_figure_preview(self.project, "FIG-BRIEF")
+        self.assertIsNotNone(resolved)
+        self.assertEqual(
+            resolved["previews"][0]["path"], "figures/FIG-BRIEF/generated.png"
+        )
+        self.assertIsNone(resolve_figure_preview(self.project, "../../secret"))
+        self.assertIsNone(resolve_figure_preview(self.project, "FIG-UNKNOWN"))

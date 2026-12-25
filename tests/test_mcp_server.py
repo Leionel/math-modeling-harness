@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -440,3 +441,28 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+    def test_list_artifacts_single_item_without_freshness_skips_dag_projection(self) -> None:
+        listed = self._call("list_artifacts")
+        target = listed["artifacts"][0]
+        with patch.dict(
+            mcp_server.MODULE_CTX,
+            {"project_artifact_dag": lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should skip DAG projection"))},
+        ):
+            single = self._call(
+                "list_artifacts",
+                artifact_id=target["artifact_id"],
+                include_freshness=False,
+            )
+        self.assertEqual(len(single["artifacts"]), 1)
+        self.assertEqual(single["artifacts"][0]["artifact_id"], target["artifact_id"])
+        self.assertEqual(single["artifacts"][0]["path"], target["path"])
+        self.assertIsNone(single["artifacts"][0]["freshness"])
+        self.assertIsNone(single["artifacts"][0]["drift_reason"])
+
+        missing = self._call(
+            "list_artifacts",
+            artifact_id="ART-DOES-NOT-EXIST",
+            include_freshness=False,
+        )
+        self.assertEqual(missing["artifacts"], [])

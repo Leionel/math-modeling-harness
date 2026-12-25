@@ -44,12 +44,54 @@ def _nodes(root: Path, module: Mapping[str, Any]) -> tuple[list[dict[str, Any]],
 def list_artifacts(root: Path, arguments: Mapping[str, Any], module: Mapping[str, Any]) -> dict[str, Any]:
     """Every DAG node with its recomputed freshness, never its cached claim."""
 
+    artifact_id = arguments.get("artifact_id")
+    if artifact_id is not None and not isinstance(artifact_id, str):
+        raise module["ToolCallError"]("artifact_id must be a string")
+    include_freshness = arguments.get("include_freshness", True)
+    if not isinstance(include_freshness, bool):
+        raise module["ToolCallError"]("include_freshness must be a boolean")
+
     nodes, errors = _nodes(root, module)
+    if not include_freshness:
+        selected = [
+            node
+            for node in nodes
+            if artifact_id is None or str(node.get("artifact_id")) == artifact_id
+        ]
+        return {
+            "artifacts": [
+                {
+                    "artifact_id": str(node.get("artifact_id")),
+                    "role": str(node.get("role")),
+                    "path": str(node.get("path")),
+                    "lifecycle": str(node.get("lifecycle")),
+                    "freshness": None,
+                    "producer_id": node.get("producer_id"),
+                    "producer_receipt_id": node.get("producer_receipt_id"),
+                    "digest_owner": node.get("digest_owner"),
+                    "dependencies": [
+                        str(dep.get("artifact_id")) for dep in (node.get("dependencies") or [])
+                        if isinstance(dep, Mapping) and dep.get("artifact_id")
+                    ],
+                    "drift_reason": None,
+                }
+                for node in selected
+            ],
+            "errors": errors,
+            "note": "freshness recomputation skipped (include_freshness=False); stored freshness is not returned",
+        }
+
     projection, projection_errors, events = module["project_artifact_dag"](
         {"nodes": nodes, "schema_version": "2.0", "run_id": arguments.get("run_id") or "-"},
         project_root=root,
     )
     drifted = {str(event.get("artifact_id")): str(event.get("reason")) for event in events}
+    projected_nodes = [
+        node
+        for node in projection.get("nodes", [])
+        if isinstance(node, Mapping)
+        and (artifact_id is None or str(node.get("artifact_id")) == artifact_id)
+    ]
     return {
         "artifacts": [
             {
@@ -67,8 +109,7 @@ def list_artifacts(root: Path, arguments: Mapping[str, Any], module: Mapping[str
                 ],
                 "drift_reason": drifted.get(str(node.get("artifact_id"))),
             }
-            for node in projection.get("nodes", [])
-            if isinstance(node, Mapping)
+            for node in projected_nodes
         ],
         "errors": [*errors, *projection_errors],
         "note": "freshness is recomputed from bytes on disk, not read from the stored field",
@@ -157,7 +198,11 @@ TOOLS: dict[str, dict[str, Any]] = {
             "Every artifact DAG node with recomputed freshness and drift reason. "
             "Read-only; the stored freshness field is never trusted."
         ),
-        "properties": {"run_id": {"type": "string"}},
+        "properties": {
+            "run_id": {"type": "string"},
+            "artifact_id": {"type": "string"},
+            "include_freshness": {"type": "boolean"},
+        },
         "required": [],
         "handler": list_artifacts,
         "mutating": False,

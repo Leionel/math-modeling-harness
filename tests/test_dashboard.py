@@ -137,12 +137,32 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(payload["text"], source.read_bytes().decode("utf-8"))
         self.assertEqual(payload["kind"], "authoring")
         for identifier, expected in [("../../secret", 404), ("escape", 403)]:
-            rows = [{"source_id": "escape", "path": "../outside.txt", "kind": "log", "freshness": "unknown"}]
-            with self.subTest(identifier=identifier), patch("workflow_sources.source_catalog", return_value=rows):
+            rows = {"escape": {"source_id": "escape", "path": "../outside.txt", "kind": "log", "freshness": "unknown"}}
+            with self.subTest(identifier=identifier), patch(
+                "workflow_sources.resolve_source", side_effect=lambda _root, sid: rows.get(sid)
+            ):
                 with self.assertRaises(urllib.error.HTTPError) as raised:
                     self.get("/api/source?id=" + identifier)
                 self.assertEqual(raised.exception.code, expected)
                 raised.exception.close()
+
+    def test_single_item_source_route_skips_catalog_scan_and_hashing(self) -> None:
+        with patch("workflow_sources.source_catalog", side_effect=AssertionError("full catalog scan")) as scan, \
+                patch("workflow_sources.sha256_file", side_effect=AssertionError("unrelated hash")) as hasher:
+            code, body = self.get("/api/source?id=authoring%3Amodel_contract")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["kind"], "authoring")
+        scan.assert_not_called()
+        hasher.assert_not_called()
+
+    def test_single_item_artifact_route_skips_dag_projection_and_hashing(self) -> None:
+        artifact_id = json.loads(self.get("/api/snapshot")[1])["artifacts"][0]["artifact_id"]
+        def fail_projection(*_args, **_kwargs):
+            raise AssertionError("full DAG projection")
+        with patch.dict(console.mcp_server.MODULE_CTX, {"project_artifact_dag": fail_projection}):
+            code, body = self.get(f"/api/artifact?id={artifact_id}")
+        self.assertEqual(code, 200)
+        self.assertTrue(body)
 
     def test_serving_never_mutates_the_project(self) -> None:
         before = _tree_digest(self.project)

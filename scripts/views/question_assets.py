@@ -22,6 +22,64 @@ PREVIEW_TYPES = {
     ".pdf": "application/pdf",
 }
 
+_FIGURE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _figure_preview_paths(
+    figure: dict[str, Any], record: dict[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    paths = [
+        *figure.get("data_artifacts", []),
+        *(figure.get("diagram") or {}).get("rendered_paths", []),
+    ]
+    if (figure.get("data_lineage") or {}).get("output_artifact"):
+        paths.append(figure["data_lineage"]["output_artifact"])
+    generated = record.get("generated") or {}
+    if generated.get("path"):
+        paths.append(generated["path"])
+    return paths, generated
+
+
+def resolve_figure_preview(root: Path, identifier: str) -> dict[str, Any] | None:
+    """Resolve preview paths for a single declared figure without scanning or hashing."""
+    if not isinstance(identifier, str) or not _FIGURE_ID_RE.fullmatch(identifier):
+        return None
+    root = root.resolve()
+    state = load_runtime_state(
+        resolve_manifest_path(root), project_root=root, allow_legacy=False
+    )
+    plan_path = state.root_path("paper_plan")
+    plan = read_object(root, str(plan_path)) if plan_path else {}
+    if plan and plan.get("run_id") != state.run_id:
+        raise ValueError("paper plan belongs to a different run")
+    figure = next(
+        (row for row in plan.get("figures", []) if row.get("figure_id") == identifier),
+        None,
+    )
+    if figure is None:
+        brief_path = project_file(root, f"figures/{identifier}/brief.md")
+        if not brief_path.is_file():
+            return None
+        figure = {"figure_id": identifier, "kind": "unknown"}
+    record = read_object(root, f"figures/{identifier}/illustration.json")
+    if record and record.get("figure_id") != identifier:
+        raise ValueError("illustration record belongs to a different figure")
+    paths, _ = _figure_preview_paths(figure, record)
+    previews = []
+    for raw in dict.fromkeys(paths):
+        path = project_file(root, raw)
+        if path.suffix.lower() not in {*PREVIEW_TYPES, ".svg"}:
+            continue
+        previews.append(
+            {
+                "path": path.relative_to(root).as_posix(),
+                "exists": path.is_file(),
+                "inline": path.suffix.lower() in PREVIEW_TYPES,
+                "raster": path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"},
+            }
+        )
+    return {"figure_id": identifier, "previews": previews}
+
 
 def figure_catalog(
     root: Path, artifacts: list[dict[str, Any]] | None = None
@@ -44,7 +102,7 @@ def figure_catalog(
     claims = {row["claim_id"]: row for row in plan.get("claims", [])}
     rows = []
     for identifier, figure in declared.items():
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier):
+        if not _FIGURE_ID_RE.fullmatch(identifier):
             raise ValueError("figure id cannot name a project path")
         question_ids = {
             claims[c]["question_id"]
@@ -63,15 +121,7 @@ def figure_catalog(
         if record and record.get("figure_id") != identifier:
             raise ValueError("illustration record belongs to a different figure")
         illustration = figure.get("illustration") or {}
-        paths = [
-            *figure.get("data_artifacts", []),
-            *(figure.get("diagram") or {}).get("rendered_paths", []),
-        ]
-        if (figure.get("data_lineage") or {}).get("output_artifact"):
-            paths.append(figure["data_lineage"]["output_artifact"])
-        generated = record.get("generated") or {}
-        if generated.get("path"):
-            paths.append(generated["path"])
+        paths, generated = _figure_preview_paths(figure, record)
         previews = []
         for raw in dict.fromkeys(paths):
             path = project_file(root, raw)
