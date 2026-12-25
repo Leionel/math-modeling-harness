@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,6 +15,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 import artifact_dag_projector  # noqa: E402
 from _common import child_env, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
+from checker_dispatch import run_checker_command  # noqa: E402
 from qa.smoke_coverage import smoke_coverage_errors  # noqa: E402
 
 
@@ -66,15 +66,10 @@ class EvaluationContext:
             returncode, stdout, stderr, parsed_report = self._checker_cache[key]
             return returncode, stdout, stderr, copy.deepcopy(parsed_report)
 
-        result = subprocess.run(
+        result = run_checker_command(
             [sys.executable, normalized_script, *normalized_argv],
             cwd=normalized_cwd,
-            text=True,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
             env=child_env(),
-            check=False,
         )
         stdout = result.stdout or ""
         stderr = result.stderr or ""
@@ -930,7 +925,7 @@ def _v2_gate_p2(
         if frozen_value.get("command") != expected_receipt:
             errors.append("frozen_results is not bound to the selected full receipt")
     if len(frozen_nodes) == 1 and len(freeze) == 1:
-        frozen_node, frozen_path = frozen_nodes[0]
+        _frozen_node, frozen_path = frozen_nodes[0]
         matching = [
             ref for ref in freeze[0].get("output_refs", [])
             if isinstance(ref, dict)
@@ -1096,11 +1091,11 @@ def _v2_gate_w2(
             errors.append("W2 requires canonical writer_package for the selected capability profile")
         else:
             role_paths["writer_package"] = writer_path
-    pdf_node, pdf_path = _v2_role_path(state, "pdf")
-    pdf_source_node, pdf_source_path = _v2_role_path(state, "pdf_source")
-    presentation_node, presentation_path = _v2_role_path(state, "presentation_contract")
-    tex_node, tex_path = _v2_role_path(state, "tex")
-    bib_node, bib_path = _v2_role_path(state, "bib")
+    _pdf_node, pdf_path = _v2_role_path(state, "pdf")
+    _pdf_source_node, pdf_source_path = _v2_role_path(state, "pdf_source")
+    _presentation_node, presentation_path = _v2_role_path(state, "presentation_contract")
+    _tex_node, tex_path = _v2_role_path(state, "tex")
+    _bib_node, bib_path = _v2_role_path(state, "bib")
     if capabilities.require_strict_math:
         if pdf_path is None or not pdf_path.is_file():
             errors.append("W2 strict math requires a canonical final PDF artifact")

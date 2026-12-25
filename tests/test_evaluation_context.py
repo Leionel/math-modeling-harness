@@ -15,9 +15,11 @@ DEMO_DRIVER = ROOT / "examples" / "end_to_end" / "run_demo.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import artifact_dag_projector  # noqa: E402
+import checker_dispatch  # noqa: E402
 import harness_status  # noqa: E402
 import ruleset  # noqa: E402
 import runtime  # noqa: E402
+import v2_gate_runtime  # noqa: E402
 from qa import review_evidence  # noqa: E402
 from runtime_state import load_runtime_state  # noqa: E402
 from v2_gate_runtime import EvaluationContext, _v2_gate  # noqa: E402
@@ -65,6 +67,14 @@ class EvaluationContextDemoFixtureTest(unittest.TestCase):
                 f"Failed to build demo-run fixture (exit={completed.returncode}):\n"
                 f"{completed.stdout[-2000:]}\n{completed.stderr[-2000:]}"
             )
+        # Ensure qa.check_artifact_dag is imported before _instrument patches
+        # artifact_dag_projector.project_artifact_dag, so in-process dispatch
+        # neither leaks a test mock into the cached module nor double-counts
+        # the leaf checker's own projection call.
+        checker_dispatch._load_checker_module(
+            (ROOT / "scripts" / "qa" / "check_artifact_dag.py").resolve(),
+            "qa.check_artifact_dag",
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -89,9 +99,9 @@ class EvaluationContextDemoFixtureTest(unittest.TestCase):
             "ruleset_fingerprint": 0,
         }
 
-        orig_run = subprocess.run
+        orig_run = v2_gate_runtime.run_checker_command
 
-        def wrapped_run(cmd: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        def wrapped_run(cmd: Any, *args: Any, **kwargs: Any) -> checker_dispatch.DispatchResult:
             spawns.append(_script_name_from_cmd(cmd))
             return orig_run(cmd, *args, **kwargs)
 
@@ -114,7 +124,7 @@ class EvaluationContextDemoFixtureTest(unittest.TestCase):
             return orig_ruleset(*args, **kwargs)
 
         with (
-            mock.patch.object(subprocess, "run", side_effect=wrapped_run),
+            mock.patch.object(v2_gate_runtime, "run_checker_command", side_effect=wrapped_run),
             mock.patch.object(artifact_dag_projector, "project_artifact_dag", side_effect=wrapped_dag),
             mock.patch.object(review_evidence, "summarize_review", side_effect=wrapped_review),
             mock.patch.object(harness_status, "ruleset_fingerprint", side_effect=wrapped_ruleset),
@@ -129,8 +139,9 @@ class EvaluationContextDemoFixtureTest(unittest.TestCase):
         self.assertTrue(view.payload["ok"])
         self.assertEqual(view.payload["first_blocked_gate"], "s1")
 
-        # Each unique leaf checker executes at most once; at most 10 total spawns.
-        self.assertLessEqual(len(spawns), 10, f"expected <= 10 leaf checker spawns, got {len(spawns)}: {spawns}")
+        # Each unique leaf checker executes at most once; at most 10 total dispatches.
+        self.assertGreater(len(spawns), 0)
+        self.assertLessEqual(len(spawns), 10, f"expected <= 10 leaf checker dispatches, got {len(spawns)}: {spawns}")
         self.assertNotIn("run_deterministic_qa.py", spawns)
         duplicates = [name for name in sorted(set(spawns)) if spawns.count(name) > 1]
         self.assertEqual(duplicates, [], f"duplicate leaf checker spawns detected: {spawns}")
@@ -205,17 +216,17 @@ class EvaluationContextUnitTest(unittest.TestCase):
         ctx = EvaluationContext()
         calls = 0
 
-        def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def fake_run(*args: Any, **kwargs: Any) -> checker_dispatch.DispatchResult:
             nonlocal calls
             calls += 1
-            return subprocess.CompletedProcess(
-                args=args[0],
+            return checker_dispatch.DispatchResult(
                 returncode=0,
                 stdout=json.dumps({"ok": True, "errors": [], "nested": {"flag": 1}}),
                 stderr="",
+                in_process=True,
             )
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(v2_gate_runtime, "run_checker_command", side_effect=fake_run):
             _, _, _, first = ctx.run_checker_raw("scripts/qa/check_units.py", ["--strict"], cwd=ROOT)
             self.assertEqual(calls, 1)
             assert isinstance(first, dict)
@@ -230,17 +241,17 @@ class EvaluationContextUnitTest(unittest.TestCase):
         ctx = EvaluationContext()
         calls = 0
 
-        def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def fake_run(*args: Any, **kwargs: Any) -> checker_dispatch.DispatchResult:
             nonlocal calls
             calls += 1
-            return subprocess.CompletedProcess(
-                args=args[0],
+            return checker_dispatch.DispatchResult(
                 returncode=0,
                 stdout=json.dumps({"ok": True, "call": calls}),
                 stderr="",
+                in_process=True,
             )
 
-        with mock.patch.object(subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(v2_gate_runtime, "run_checker_command", side_effect=fake_run):
             _, _, _, r1 = ctx.run_checker_raw(
                 "scripts/qa/check_submission.py",
                 ["--output", "/tmp/a.json"],

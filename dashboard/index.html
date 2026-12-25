@@ -17,6 +17,7 @@
         --green: #17734d;
         --red: #b73737;
         --amber: #91620c;
+        --amber-line: #e9c983;
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
@@ -30,6 +31,7 @@
         --green: #6bd5a1;
         --red: #ff9393;
         --amber: #e7bf69;
+        --amber-line: #6d5524;
       }
       * {
         box-sizing: border-box;
@@ -58,6 +60,14 @@
       }
       button:hover {
         background: var(--soft);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      button:disabled:hover {
+        background: var(--panel);
+        transform: none;
       }
       button:focus-visible,
       a:focus-visible,
@@ -375,6 +385,78 @@
         padding: 16px;
         margin-bottom: 20px;
         overflow-wrap: anywhere;
+      }
+      .warning-banner {
+        background: var(--panel);
+        border: 1px solid var(--amber-line);
+        border-left: 4px solid var(--amber);
+        border-radius: 14px;
+        padding: 14px 18px;
+        margin-bottom: 22px;
+        box-shadow: 0 5px 20px #102a4305;
+      }
+      .warning-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .warning-head h2 {
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .warning-toggle {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        padding: 3px 6px;
+        font-size: 12px;
+        font-weight: 500;
+        flex-shrink: 0;
+      }
+      .warning-toggle:hover {
+        color: var(--ink);
+        background: var(--soft);
+      }
+      .warning-list {
+        margin-top: 10px;
+        display: grid;
+        gap: 6px;
+      }
+      .warning-list[hidden] {
+        display: none;
+      }
+      .warning-item {
+        font-size: 12.5px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .warning-item code {
+        background: var(--soft);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .warning-note {
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .error-state {
+        border-left-color: var(--red);
+      }
+      .figure-unavailable {
+        padding: 18px;
+        border: 1px dashed var(--line);
+        border-radius: 10px;
+        background: var(--soft);
+        text-align: center;
+        color: var(--muted);
+        margin: 10px 0;
+      }
+      .figure-unavailable strong {
+        display: block;
+        color: var(--ink);
+        margin-bottom: 6px;
       }
       details {
         margin-top: 24px;
@@ -746,7 +828,20 @@
         busy = false,
         lastFetch = null,
         transportError = "",
+        warningsExpanded = true,
         previewBlob = null;
+      async function readResponseError(res) {
+        const text = await res.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed.error === "string" && parsed.error)
+              return parsed.error;
+          } catch {}
+          return text.trim().slice(0, 300);
+        }
+        return "HTTP " + res.status;
+      }
       try {
         lang = localStorage.getItem("harness-console-lang") || "zh";
         theme = localStorage.getItem("harness-console-theme") || "light";
@@ -858,7 +953,9 @@
         $("theme").textContent = tr("主题：", "Theme: ") + theme;
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
         $("connection").textContent = transportError
-          ? tr("连接失败，显示上次快照", "Connection failed; previous snapshot")
+          ? data
+            ? tr("连接失败，显示上次快照", "Connection failed; previous snapshot")
+            : tr("连接失败，未加载快照", "Connection failed; no snapshot loaded")
           : paused
             ? tr("已暂停", "Paused")
             : lastFetch
@@ -881,22 +978,66 @@
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
       }
+      function warningBanner() {
+        const items = data?.warnings || [];
+        if (!items.length) return "";
+        const scopeLabels = {
+          reviews: tr("评审", "Reviews"),
+          receipts: tr("回执", "Receipts"),
+          manifest: tr("清单", "Manifest"),
+          sources: tr("源文件", "Sources"),
+        };
+        const heading =
+          lang === "zh"
+            ? `${items.length} 个项目文件无法解析`
+            : `${items.length} project ${items.length === 1 ? "file" : "files"} could not be parsed`;
+        const rows = items
+          .map((w) => {
+            const scope =
+              w.scope && scopeLabels[w.scope]
+                ? ` (${lang === "zh" ? "已从" + scopeLabels[w.scope] + "中跳过" : "skipped from " + scopeLabels[w.scope]})`
+                : "";
+            return `<p class="warning-item"><code>${esc(w.path)}</code>: ${esc(w.error)}${esc(scope)}</p>`;
+          })
+          .join("");
+        return `<section class="warning-banner" id="parse-warning-banner" aria-label="${esc(heading)}"><div class="warning-head"><h2>${esc(heading)}</h2><button type="button" class="warning-toggle" id="toggle-warning-details" aria-controls="warning-banner-details" aria-expanded="${warningsExpanded}">${warningsExpanded ? tr("收起详情", "Hide details") : tr("展开详情", "Show details")}</button></div><div class="warning-list" id="warning-banner-details"${warningsExpanded ? "" : " hidden"}>${rows}<p class="warning-note">${tr("正常记录仍可查看。请在本地修复损坏文件后点击刷新。", "Healthy records remain visible. Fix broken files locally and click Refresh.")}</p></div></section>`;
+      }
       function render() {
+        if (typeof revokeFigureBlobs === "function") revokeFigureBlobs();
         chrome();
-        $("error").innerHTML = transportError
-          ? `<div class="error-banner">${esc(transportError)}</div>`
+        const transportBanner = transportError
+          ? tr("快照请求失败：", "Snapshot request failed: ") + transportError
+          : "";
+        $("error").innerHTML = transportBanner
+          ? `<div class="error-banner">${esc(transportBanner)}</div>`
           : "";
         if (!data) {
-          $("content").innerHTML =
-            `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
+          if (transportError) {
+            $("content").innerHTML =
+              `<section class="action error-state"><h2>${tr("无法加载项目快照", "Unable to load project snapshot")}</h2><p>${esc(transportBanner)}</p><div class="tools"><button type="button" class="primary" id="retry-snapshot">${tr("重试", "Retry")}</button></div></section>`;
+            $("retry-snapshot").onclick = refresh;
+            $("inspector").innerHTML =
+              `<h2>${tr("工作详情", "Work details")}</h2><p class="muted">${tr("尚未加载快照。恢复服务后点击重试。", "No snapshot loaded yet. Retry once the server is available.")}</p>`;
+          } else {
+            $("content").innerHTML =
+              `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
+          }
           return;
         }
         if (data.status_errors?.length)
           $("error").innerHTML +=
             `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`;
-        if (data.source_errors?.length)
+        const uncoveredSourceErrors = (data.source_errors || []).filter(
+          (err) =>
+            !(data.warnings || []).some(
+              (w) =>
+                err === `${w.path}: ${w.error}` ||
+                err.startsWith(`${w.path}: `),
+            ),
+        );
+        if (uncoveredSourceErrors.length)
           $("error").innerHTML +=
-            `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`;
+            `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${uncoveredSourceErrors.map(esc).join("<br>")}</div>`;
         if (data.figure_errors?.length)
           $("error").innerHTML +=
             `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`;
@@ -1063,6 +1204,22 @@
           $("content").innerHTML +=
             `<div class="section-head"><h2>${tr("实际论文源", "Actual paper sources")}</h2></div>` +
             sourceRows(["paper_source"]);
+        const bannerHtml = warningBanner();
+        if (bannerHtml) {
+          $("content").insertAdjacentHTML("afterbegin", bannerHtml);
+          const toggleBtn = $("toggle-warning-details");
+          const detailsEl = $("warning-banner-details");
+          if (toggleBtn && detailsEl) {
+            toggleBtn.onclick = () => {
+              warningsExpanded = !warningsExpanded;
+              toggleBtn.setAttribute("aria-expanded", String(warningsExpanded));
+              detailsEl.hidden = !warningsExpanded;
+              toggleBtn.textContent = warningsExpanded
+                ? tr("收起详情", "Hide details")
+                : tr("展开详情", "Show details");
+            };
+          }
+        }
         inspect();
       }
       function sourceRows(kinds) {
@@ -1124,6 +1281,10 @@
           const a = data.artifacts.find((a) => a.artifact_id === selected.id);
           if (a) {
             title = tr("成果详情", "Artifact details");
+            const produced =
+              a.exists !== false &&
+              a.freshness !== "not_run" &&
+              a.freshness !== "missing";
             body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
               (a.dependencies || [])
                 .map((id) => {
@@ -1137,17 +1298,30 @@
                   );
                 })
                 .join("") || tr("没有已登记依赖", "No registered dependencies")
-            }</dd></dl><div class="links"><a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a></div><p class="small muted">${tr("尚未生成的文件返回 404。", "Missing files return 404.")}</p><details><summary>${tr("机器记录", "Machine record")}</summary><pre>${esc(JSON.stringify(a, null, 2))}</pre></details>`;
+            }</dd></dl><div class="links">${
+              produced
+                ? `<a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a>`
+                : `<button type="button" disabled>${tr("下载文件", "Download file")}</button>`
+            }</div><p class="small muted">${
+              produced
+                ? tr("只读下载已登记文件。", "Read-only download of the registered file.")
+                : tr("该产物尚未生成，暂不可下载。", "Not produced yet; download unavailable.")
+            }</p><details><summary>${tr("机器记录", "Machine record")}</summary><pre>${esc(JSON.stringify(a, null, 2))}</pre></details>`;
             const ext = String(a.path).toLowerCase();
             if (/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
               $("content").insertAdjacentHTML(
                 "beforeend",
-                `<section class="preview"><h2>${tr("文件预览", "File preview")}</h2><p class="small muted"><code>${esc(a.path)}</code></p><button id="open-preview">${tr("加载预览", "Load preview")}</button><div id="preview-body"></div></section>`,
+                `<section class="preview"><h2>${tr("文件预览", "File preview")}</h2><p class="small muted"><code>${esc(a.path)}</code></p><button type="button" id="open-preview">${tr("加载预览", "Load preview")}</button><div id="preview-body"></div></section>`,
               );
-              $("open-preview").onclick = async () => {
+              const previewBtn = $("open-preview");
+              previewBtn.onclick = async () => {
+                if (previewBtn.disabled) return;
+                const label = previewBtn.textContent;
+                previewBtn.disabled = true;
+                previewBtn.textContent = tr("加载预览中…", "Loading preview…");
                 try {
                   const res = await fetch(artifactURL(a));
-                  if (!res.ok) throw Error((await res.json()).error);
+                  if (!res.ok) throw Error(await readResponseError(res));
                   const blob = await res.blob();
                   if (previewBlob) URL.revokeObjectURL(previewBlob);
                   previewBlob = URL.createObjectURL(blob);
@@ -1157,6 +1331,9 @@
                 } catch (e) {
                   $("preview-body").textContent =
                     tr("无法预览：", "Preview unavailable: ") + e.message;
+                } finally {
+                  previewBtn.disabled = false;
+                  previewBtn.textContent = label;
                 }
               };
             }
@@ -1172,20 +1349,28 @@
           }
         }
         $("inspector").innerHTML =
-          `<h2>${title}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
-        if ($("load-source"))
-          $("load-source").onclick = async () => {
+          `<h2>${esc(title)}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+        const loadBtn = $("load-source");
+        if (loadBtn)
+          loadBtn.onclick = async () => {
+            if (loadBtn.disabled) return;
+            const label = loadBtn.textContent;
             const output = $("source-content");
+            loadBtn.disabled = true;
+            loadBtn.textContent = tr("读取中…", "Reading…");
             try {
               const response = await fetch(
                 "/api/source?id=" + encodeURIComponent(selected.id),
               );
+              if (!response.ok) throw Error(await readResponseError(response));
               const result = await response.json();
-              if (!response.ok) throw Error(result.error);
               output.innerHTML = `<p class="muted">${esc(result.unavailable_reason || (result.truncated ? tr("内容已截断", "Content truncated") : ""))}</p><pre>${esc(result.text)}</pre>`;
             } catch (e) {
               output.textContent =
                 tr("读取失败：", "Read failed: ") + e.message;
+            } finally {
+              loadBtn.disabled = false;
+              loadBtn.textContent = label;
             }
           };
       }
@@ -1271,16 +1456,15 @@
         busy = true;
         try {
           const response = await fetch("/api/snapshot");
+          if (!response.ok) throw Error(await readResponseError(response));
           const value = await response.json();
-          if (!response.ok || value.error)
-            throw Error(value.error || response.status);
+          if (value.error) throw Error(value.error);
           data = value;
           lastFetch = Date.now();
           transportError = "";
           render();
         } catch (e) {
-          transportError =
-            tr("快照请求失败：", "Snapshot request failed: ") + e.message;
+          transportError = e.message;
           render();
         } finally {
           busy = false;

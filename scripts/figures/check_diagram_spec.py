@@ -10,6 +10,7 @@ import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -426,7 +427,7 @@ def audit_diagram_spec(
     }
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spec", required=True)
     parser.add_argument("--output")
@@ -434,7 +435,7 @@ def main() -> int:
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--require-reviewed", action="store_true")
     parser.add_argument("--force", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     spec_path = resolve_path(args.spec, root).resolve()
