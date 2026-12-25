@@ -384,6 +384,16 @@ class ComputedToolTest(unittest.TestCase):
         self.assertTrue(payload["blockers"])
         self.assertTrue(payload["next_actions"])
         self.assertTrue(all("next_action" in row for row in payload["blockers"]))
+        self.assertNotIn("writing_spine", payload.get("question_workbench") or {})
+        self.assertNotIn("artifacts", payload)
+
+    def test_get_run_state_supports_opt_in_artifacts(self) -> None:
+        payload = self._call("get_run_state", include_artifacts=True)
+        self.assertIn("artifacts", payload)
+        self.assertTrue(payload["artifacts"])
+        first = payload["artifacts"][0]
+        for key in ("artifact_id", "role", "path", "lifecycle", "freshness", "dependencies"):
+            self.assertIn(key, first)
 
     def test_get_run_state_names_pending_stages_rather_than_projected_rows(self) -> None:
         payload = self._call("get_run_state")

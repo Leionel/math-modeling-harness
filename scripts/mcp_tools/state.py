@@ -78,7 +78,7 @@ def get_run_state(root: Path, arguments: Mapping[str, Any], module: Mapping[str,
     else:
         next_actions = [str(payload.get("next_action") or "no next action is derivable")]
         gate_status = "READY"
-    return {
+    result: dict[str, Any] = {
         "run_id": payload.get("run_id"),
         "stage": stage,
         "preset": payload.get("preset"),
@@ -96,6 +96,13 @@ def get_run_state(root: Path, arguments: Mapping[str, Any], module: Mapping[str,
         "next_action": payload.get("next_action"),
         "question_workbench": payload.get("question_workbench"),
     }
+    if arguments.get("include_artifacts") is True:
+        dag = payload.get("dag") if isinstance(payload.get("dag"), Mapping) else {}
+        result["artifacts"] = [
+            dict(row) for row in (dag.get("artifacts") or []) if isinstance(row, Mapping)
+        ]
+        result["artifact_errors"] = [str(err) for err in (dag.get("errors") or [])]
+    return result
 
 
 def check_gate(root: Path, arguments: Mapping[str, Any], module: Mapping[str, Any]) -> dict[str, Any]:
@@ -131,7 +138,9 @@ TOOLS: dict[str, dict[str, Any]] = {
             "readiness, blockers with the repair action, pending human checkpoints and stale "
             "artifacts. Read-only."
         ),
-        "properties": {},
+        "properties": {
+            "include_artifacts": {"type": "boolean"},
+        },
         "required": [],
         "handler": get_run_state,
         "mutating": False,

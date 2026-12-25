@@ -26,7 +26,9 @@ def _current_ref(root: Path, ref: dict[str, Any]) -> bool:
     )
 
 
-def question_workbench(root: Path) -> dict[str, Any]:
+def question_workbench(
+    root: Path, include_writing_spine: bool = False
+) -> dict[str, Any]:
     """Do not infer question ids from filenames or promote unbound output values."""
     root = root.resolve()
     errors: list[str] = []
@@ -301,15 +303,13 @@ def question_workbench(root: Path) -> dict[str, Any]:
                 "paper_locations": locations,
             }
         )
-    spine = build_writing_spine(plan, package or None) if plan.get("sections") else None
-    return {
+    report: dict[str, Any] = {
         "ok": not errors,
         "projection": "question_workbench",
         "read_only": True,
         "run_id": state.run_id,
         "questions": questions,
         "errors": errors,
-        "writing_spine": spine,
         "paper_binding": paper_binding,
         "source_paths": {
             "model_contract": model_path,
@@ -319,3 +319,10 @@ def question_workbench(root: Path) -> dict[str, Any]:
         },
         "boundary": "Question projection does not grant Gate authority or evaluate mathematical/paper quality.",
     }
+    if include_writing_spine:
+        report["writing_spine"] = (
+            build_writing_spine(plan, package or None)
+            if plan.get("sections")
+            else None
+        )
+    return report

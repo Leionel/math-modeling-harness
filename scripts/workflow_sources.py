@@ -46,9 +46,15 @@ def read_object(root: Path, raw: str) -> dict[str, Any]:
 def source_catalog(
     root: Path,
     errors: list[str] | None = None,
+    *,
+    verify_digests: bool = True,
+    run_index: dict[str, Any] | None = None,
+    receipts: dict[str, dict[str, Any]] | None = None,
+    reviews: list[tuple[Path, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Only named author sources and paths already referenced by receipts/reviews."""
     sources: list[dict[str, Any]] = []
+    resolved_root = root.resolve()
 
     def read_optional(raw: str) -> dict[str, Any]:
         try:
@@ -66,6 +72,8 @@ def source_catalog(
             if not exists
             else "unknown"
             if not expected
+            else "unverified"
+            if not verify_digests
             else "current"
             if sha256_file(path) == expected
             else "stale"
@@ -73,7 +81,7 @@ def source_catalog(
         sources.append(
             {
                 "source_id": identifier,
-                "path": path.relative_to(root.resolve()).as_posix(),
+                "path": path.relative_to(resolved_root).as_posix(),
                 "kind": kind,
                 "exists": exists,
                 "freshness": current,
@@ -95,15 +103,22 @@ def source_catalog(
     tex = root / "paper/main.tex"
     if tex.is_file():
         for path in load_tex_source(tex, root).files:
-            raw = path.relative_to(root.resolve()).as_posix()
+            raw = path.relative_to(resolved_root).as_posix()
             add(f"paper:{raw}", raw, "paper_source")
-    index_path = resolve_control_path(root, "run_index.json")
-    index = read_optional(str(index_path))
+    if run_index is None:
+        index_path = resolve_control_path(root, "run_index.json")
+        index = read_optional(str(index_path))
+    else:
+        index = run_index
     receipts_list = index.get("receipts", [])
     for entry in receipts_list if isinstance(receipts_list, list) else []:
         if not isinstance(entry, dict) or not entry.get("receipt_path"):
             continue
-        receipt = read_optional(str(entry["receipt_path"]))
+        raw_receipt_path = str(entry["receipt_path"])
+        if receipts is not None and raw_receipt_path in receipts:
+            receipt = receipts[raw_receipt_path]
+        else:
+            receipt = read_optional(raw_receipt_path)
         if not receipt or receipt.get("receipt_id") != entry.get("receipt_id"):
             continue
         for stream in ("stdout", "stderr"):
@@ -114,8 +129,15 @@ def source_catalog(
                     "log",
                     receipt.get(f"{stream}_sha256"),
                 )
-    for path in sorted((root / "reports/review").glob("*.json")):
-        report = read_optional(str(path))
+    review_items = (
+        reviews
+        if reviews is not None
+        else [
+            (path, read_optional(str(path)))
+            for path in sorted((root / "reports/review").glob("*.json"))
+        ]
+    )
+    for path, report in review_items:
         if not report.get("perspective"):
             continue
         reviewed = report.get("reviewed_artifacts", [])
@@ -132,7 +154,12 @@ def source_catalog(
 
 def read_source(root: Path, identifier: str, *, limit: int = 131072) -> dict[str, Any]:
     source = next(
-        (row for row in source_catalog(root) if row["source_id"] == identifier), None
+        (
+            row
+            for row in source_catalog(root, verify_digests=False)
+            if row["source_id"] == identifier
+        ),
+        None,
     )
     if source is None:
         raise KeyError(
@@ -141,6 +168,12 @@ def read_source(root: Path, identifier: str, *, limit: int = 131072) -> dict[str
     path = project_file(root, source["path"])
     if not path.is_file():
         raise FileNotFoundError("referenced source has not been produced")
+    expected = source.get("expected_sha256")
+    if expected:
+        source = {
+            **source,
+            "freshness": "current" if sha256_file(path) == expected else "stale",
+        }
     if source["kind"] == "reviewed_version" and source["freshness"] != "current":
         return {
             **source,
