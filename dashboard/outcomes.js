@@ -5,7 +5,7 @@ function revokeFigureBlobs() {
 }
 function bindFigureImageFallback(img, figureId) {
   img.addEventListener("error", () => {
-    const box = document.createElement("div");
+    const box = document.createElement("span");
     box.className = "empty-figure figure-unavailable";
     box.innerHTML = `<strong>${esc(figureId)}</strong>${tr("图片加载失败，预览暂不可用", "Image failed to load; preview unavailable")}`;
     img.replaceWith(box);
@@ -123,10 +123,13 @@ function renderOutcomes() {
       .join("")}</div>`;
   if (outcomeTab === "all" || outcomeTab === "results") {
     const results = questionFilter === "unlinked" ? [] : resultRows(chosen);
+    const metricLabel = tr("小问 / 指标", "Question / metric");
+    const valueLabel = tr("数值 / 单位", "Value / unit");
+    const boundaryLabel = tr("使用边界与来源", "Boundary & source");
     $("content").innerHTML +=
       `<div class="section-head"><h2>${tr("结果一览", "Result summary")}</h2><span class="small muted">${results.length} ${tr("条来源记录", "source records")}</span></div>` +
       (results.length
-        ? `<div class="result-scroll"><table class="result-table"><thead><tr><th>${tr("小问 / 指标", "Question / metric")}</th><th>${tr("数值 / 单位", "Value / unit")}</th><th>${tr("使用边界与来源", "Boundary & source")}</th></tr></thead><tbody>${results.map((r) => `<tr><td><b>${esc(r.question.toUpperCase())}</b><br>${esc(r.result?.name || r.result?.result_id || "—")}</td><td><span class="number">${esc(r.result?.display_value ?? r.result?.value ?? "—")}</span> ${esc(r.result?.unit || "")}<br><span class="small muted">${esc(r.result?.statistical_definition || "")}</span></td><td><span class="badge">${esc(r.state)}</span><p class="small">${esc(r.result?.boundary || "")}</p><code>${esc(r.path)}</code><br><code>${esc(r.receipt || "")}</code></td></tr>`).join("")}</tbody></table></div>`
+        ? `<div class="result-scroll"><table class="result-table"><thead><tr><th>${metricLabel}</th><th>${valueLabel}</th><th>${boundaryLabel}</th></tr></thead><tbody>${results.map((r) => `<tr><td data-label="${esc(metricLabel)}"><b>${esc(r.question.toUpperCase())}</b><br>${esc(r.result?.name || r.result?.result_id || "—")}</td><td data-label="${esc(valueLabel)}"><span class="number">${esc(r.result?.display_value ?? r.result?.value ?? "—")}</span> ${esc(r.result?.unit || "")}<br><span class="small muted">${esc(r.result?.statistical_definition || "")}</span></td><td data-label="${esc(boundaryLabel)}"><span class="badge">${esc(r.state)}</span><p class="small">${esc(r.result?.boundary || "")}</p><code>${esc(r.path)}</code><br><code>${esc(r.receipt || "")}</code></td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">${tr("没有明确关联的结果。先完成真实执行并登记来源。", "No explicitly linked results. Run the model and register its sources.")}</div>`) +
       `<p class="outcome-note small">${tr("探索结果用于排查和比较；进入论文仍须满足冻结、验证及写作证据要求。来源变更时不展示旧回执绑定的数值。", "Explore and compare results here; paper use still requires frozen, validated writer evidence. Changed sources supply no receipt-bound values.")}</p>`;
   }
@@ -137,7 +140,7 @@ function renderOutcomes() {
         ? `<div class="atlas">${figures
             .map((f) => {
               const index = f.previews.findIndex((p) => p.exists && p.raster);
-              return `<button class="figure-tile" data-kind="figure" data-id="${esc(f.figure_id)}" aria-pressed="${selection?.kind === "figure" && selection.id === f.figure_id}"><div class="figure-sheet">${index >= 0 ? `<img loading="lazy" src="${figureURL(f, index)}" alt="${esc(f.message || f.figure_id)}" data-figure-id="${esc(f.figure_id)}">` : `<div class="empty-figure"><strong>${esc(f.figure_id)}</strong>${tr("尚无可预览图片", "No preview image yet")}</div>`}</div><div class="figure-copy"><span class="badge">${esc(figureWord(f.kind))}</span><span class="badge">${esc(f.question_ids.join(" · ") || tr("未关联小问", "Unlinked"))}</span><h2>${esc(f.message || f.purpose || f.figure_id)}</h2><p class="small muted">${esc(f.figure_id)} · ${esc(figureWord(f.review_status))}${f.prompt ? " · " + tr("可复制生图 prompt", "Prompt available") : ""}</p></div></button>`;
+              return `<button class="figure-tile" data-kind="figure" data-id="${esc(f.figure_id)}" aria-pressed="${selection?.kind === "figure" && selection.id === f.figure_id}"><span class="figure-sheet">${index >= 0 ? `<img loading="lazy" src="${figureURL(f, index)}" alt="${esc(f.message || f.figure_id)}" data-figure-id="${esc(f.figure_id)}">` : `<span class="empty-figure"><strong>${esc(f.figure_id)}</strong>${tr("尚无可预览图片", "No preview image yet")}</span>`}</span><span class="figure-copy"><span class="badge">${esc(figureWord(f.kind))}</span><span class="badge">${esc(f.question_ids.join(" · ") || tr("未关联小问", "Unlinked"))}</span><span class="figure-title">${esc(f.message || f.purpose || f.figure_id)}</span><span class="figure-meta small muted">${esc(f.figure_id)} · ${esc(figureWord(f.review_status))}${f.prompt ? " · " + tr("可复制生图 prompt", "Prompt available") : ""}</span></span></button>`;
             })
             .join("")}</div>`
         : `<div class="empty">${tr("本问还没有图约。通过论文计划的 claim_ids 关联小问；未关联图保留在独立入口。", "No linked figure briefs. Link through paper-plan claims; unlinked briefs remain separate.")}</div>`);

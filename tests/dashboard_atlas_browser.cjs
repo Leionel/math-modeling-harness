@@ -87,6 +87,41 @@ const path = require("node:path");
       scale: "css",
     });
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('[data-outcome-tab="all"]').click();
+    assert.equal(await page.locator(".figure-tile h2").count(), 0);
+    assert.ok((await page.locator(".figure-tile .figure-title").count()) > 0);
+    assert.equal(await page.locator("#breadcrumb").isVisible(), false);
+    assert.equal(await page.locator("#project").isVisible(), true);
+    assert.equal(await page.locator(".sidebar footer").isVisible(), true);
+    const mobileTable = await page.evaluate(() => {
+      const scroll = document.querySelector(".result-scroll");
+      const thead = document.querySelector(".result-table thead");
+      const tr = document.querySelector(".result-table tbody tr");
+      const cells = [...document.querySelectorAll(".result-table tbody td")];
+      return {
+        contentOverflowWrap: getComputedStyle(
+          document.getElementById("content"),
+        ).overflowWrap,
+        firstCellWordBreak: cells[0]
+          ? getComputedStyle(cells[0]).wordBreak
+          : "",
+        theadDisplay: thead ? getComputedStyle(thead).display : "",
+        trDisplay: tr ? getComputedStyle(tr).display : "",
+        cellsDisplay: cells.map((td) => getComputedStyle(td).display),
+        cellsLabels: cells.map((td) => td.getAttribute("data-label") || ""),
+        scrollNoOverflow: scroll
+          ? scroll.scrollWidth <= scroll.clientWidth
+          : false,
+      };
+    });
+    assert.equal(mobileTable.contentOverflowWrap, "break-word");
+    assert.equal(mobileTable.firstCellWordBreak, "normal");
+    assert.equal(mobileTable.theadDisplay, "none");
+    assert.equal(mobileTable.trDisplay, "block");
+    assert.ok(mobileTable.cellsDisplay.length >= 3);
+    assert.ok(mobileTable.cellsDisplay.every((d) => d === "block"));
+    assert.ok(mobileTable.cellsLabels.every((label) => label.length > 0));
+    assert.equal(mobileTable.scrollNoOverflow, true);
     await page.screenshot({
       path: path.join(output, "outcomes-mobile.png"),
       scale: "css",
