@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from _common import load_structured, resolve_path
+from _common import load_structured, resolve_path, resolve_within_root
 from profiles.normalization import NormalizationError, normalize_manifest, resolve_profile
 
 V2 = "2.0"
@@ -28,7 +28,10 @@ def _as_path(raw: Any, root: Path, owner: str) -> Path:
         raw = raw.get("path")
     if not isinstance(raw, str) or not raw.strip():
         raise RuntimeStateError(f"{owner}.path must be a non-empty path")
-    return resolve_path(raw, root).resolve()
+    try:
+        return resolve_within_root(raw, root, label=f"{owner}.path")
+    except ValueError as exc:
+        raise RuntimeStateError(str(exc)) from exc
 
 
 @dataclass(frozen=True)

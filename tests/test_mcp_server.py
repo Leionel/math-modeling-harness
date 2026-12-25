@@ -440,3 +440,78 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+    def test_verify_artifact_rejects_out_of_tree_paths_without_leaking_content_or_existence(self) -> None:
+        outside_canary = self.root.parent / f"outside-canary-{self.root.name}.json"
+        outside_missing = self.root.parent / f"outside-missing-{self.root.name}.json"
+        outside_canary.write_text(
+            json.dumps({"canary_key": "outside_workspace_marker", "schema_version": "outside_workspace_marker"}),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: outside_canary.unlink(missing_ok=True))
+
+        symlink_path = self.root / "linked_canary.json"
+        symlink_created = False
+        try:
+            symlink_path.symlink_to(outside_canary)
+            symlink_created = True
+        except OSError:
+            symlink_created = False
+
+        dag_path = self.root / "artifact_dag.json"
+        dag = json.loads(dag_path.read_text(encoding="utf-8"))
+        cases = [
+            ("ART-ESCAPE-DOTDOT", f"../{outside_canary.name}"),
+            ("ART-ESCAPE-ABS", str(outside_canary.resolve())),
+            ("ART-ESCAPE-MISSING", f"../{outside_missing.name}"),
+        ]
+        if symlink_created:
+            cases.append(("ART-ESCAPE-SYMLINK", "linked_canary.json"))
+
+        for artifact_id, raw_path in cases:
+            dag["nodes"].append({
+                "artifact_id": artifact_id,
+                "role": "model_contract",
+                "path": raw_path,
+                "producer_id": "test",
+                "dependencies": [],
+                "lifecycle": "mutable",
+                "freshness": "current",
+            })
+        dag_path.write_text(json.dumps(dag, indent=2), encoding="utf-8")
+
+        responses: dict[str, dict] = {}
+        for artifact_id, _ in cases:
+            payload = self._call("verify_artifact", artifact_id=artifact_id)
+            responses[artifact_id] = payload
+            serialized = json.dumps(payload)
+            self.assertFalse(payload["verified"], payload)
+            self.assertTrue(any("escapes project root" in err for err in payload["errors"]), payload["errors"])
+            self.assertNotIn("outside_workspace_marker", serialized)
+            self.assertNotIn("canary_key", serialized)
+            self.assertNotIn("cannot read", serialized)
+
+        # Existing vs missing out-of-tree targets must produce the same freshness
+        # so MCP responses cannot be used as an out-of-tree existence oracle.
+        self.assertEqual(responses["ART-ESCAPE-DOTDOT"]["freshness"], responses["ART-ESCAPE-MISSING"]["freshness"])
+
+    def test_verify_artifact_preserves_in_tree_absolute_path(self) -> None:
+        in_tree = self.root / "paper.txt"
+        in_tree.write_text("in-tree draft\n", encoding="utf-8")
+        dag_path = self.root / "artifact_dag.json"
+        dag = json.loads(dag_path.read_text(encoding="utf-8"))
+        dag["nodes"].append({
+            "artifact_id": "ART-ABS-IN-TREE",
+            "role": "paper",
+            "path": str(in_tree.resolve()),
+            "producer_id": "test",
+            "dependencies": [],
+            "lifecycle": "mutable",
+            "freshness": "current",
+            "digest_owner": "artifact_dag",
+            "digest_algorithm": "sha256",
+            "sha256": hashlib.sha256(in_tree.read_bytes()).hexdigest(),
+        })
+        dag_path.write_text(json.dumps(dag, indent=2), encoding="utf-8")
+        payload = self._call("verify_artifact", artifact_id="ART-ABS-IN-TREE")
+        self.assertTrue(payload["verified"], payload)

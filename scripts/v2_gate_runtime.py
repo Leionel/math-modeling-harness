@@ -13,14 +13,17 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent / "qa"
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import child_env, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import child_env, confirmed_checkpoints, human_confirmed_checkpoints, load_structured, rel_path, resolve_path, resolve_within_root, sha256_file  # noqa: E402
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from qa.smoke_coverage import smoke_coverage_errors  # noqa: E402
 
 def _v2_root_artifacts(state: Any, role: str) -> list[tuple[dict[str, Any], Path]]:
     """Return canonical DAG nodes for a role; manifest artifacts are not read."""
 
-    dag_path = state.root_path("artifact_dag")
+    try:
+        dag_path = state.root_path("artifact_dag")
+    except ValueError:
+        return []
     if dag_path is None or not dag_path.is_file():
         return []
     try:
@@ -31,7 +34,11 @@ def _v2_root_artifacts(state: Any, role: str) -> list[tuple[dict[str, Any], Path
     result: list[tuple[dict[str, Any], Path]] = []
     for node in nodes if isinstance(nodes, list) else []:
         if isinstance(node, dict) and node.get("role") == role and isinstance(node.get("path"), str):
-            result.append((node, resolve_path(node["path"], state.root).resolve()))
+            try:
+                resolved = resolve_within_root(node["path"], state.root, label=f"artifact {role} path")
+            except ValueError:
+                continue
+            result.append((node, resolved))
     return result
 
 
@@ -158,7 +165,10 @@ _V2_ROLE_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _v2_dag_nodes(state: Any) -> list[dict[str, Any]]:
-    dag_path = state.root_path("artifact_dag")
+    try:
+        dag_path = state.root_path("artifact_dag")
+    except ValueError:
+        return []
     if dag_path is None or not dag_path.is_file():
         return []
     try:
@@ -178,13 +188,26 @@ def _v2_role_entries(state: Any, role: str) -> list[tuple[dict[str, Any], Path]]
 
     aliases = set(_V2_ROLE_ALIASES.get(role, (role,)))
     entries: list[tuple[dict[str, Any], Path]] = []
-    root_path = state.root_path(role)
+    try:
+        root_path = state.root_path(role)
+    except ValueError:
+        root_path = None
     if root_path is not None:
-        entries.append(({"role": role, "path": rel_path(root_path, state.root), "metadata": {}}, root_path.resolve()))
+        try:
+            resolved_root_path = resolve_within_root(root_path, state.root, label=f"run_manifest.roots.{role}")
+        except ValueError:
+            resolved_root_path = None
+        if resolved_root_path is not None:
+            entries.append(
+                ({"role": role, "path": rel_path(resolved_root_path, state.root), "metadata": {}}, resolved_root_path)
+            )
     for node in _v2_dag_nodes(state):
         if node.get("role") not in aliases:
             continue
-        path = resolve_path(str(node["path"]), state.root).resolve()
+        try:
+            path = resolve_within_root(str(node["path"]), state.root, label=f"artifact {role} path")
+        except ValueError:
+            continue
         if not any(existing_path == path for _, existing_path in entries):
             entries.append((node, path))
     return entries

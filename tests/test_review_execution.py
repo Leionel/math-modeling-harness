@@ -30,8 +30,10 @@ from qa.review_evidence import (  # noqa: E402
     validate_bundle_boundary,
     validate_review_report,
 )
-from qa.run_review import _safe_run_component, register_review_report  # noqa: E402
+from qa.run_review import _safe_run_component, build_bundle, register_review_report  # noqa: E402
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
+from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
+from v2_gate_runtime import _v2_role_entries  # noqa: E402
 
 
 def sha256(path: Path) -> str:
@@ -534,6 +536,69 @@ class ReviewExecutionTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("REV-W2-003", result.stdout)
+
+    def test_role_entries_and_build_bundle_reject_out_of_tree_dag_and_manifest_paths(self) -> None:
+        outside_canary = self.project.parent / f"outside-bundle-canary-{self.project.name}.json"
+        outside_canary.write_text('{"canary_key": "outside_workspace_marker"}\n', encoding="utf-8")
+        self.addCleanup(lambda: outside_canary.unlink(missing_ok=True))
+
+        symlink_path = self.project / "linked_model.json"
+        symlink_created = False
+        try:
+            symlink_path.symlink_to(outside_canary)
+            symlink_created = True
+        except OSError:
+            symlink_created = False
+
+        dag_path = self.project / "artifact_dag.json"
+        dag = json.loads(dag_path.read_text(encoding="utf-8"))
+        dag["nodes"] = [node for node in dag["nodes"] if node.get("role") != "model_contract"]
+        escape_paths = [f"../{outside_canary.name}", str(outside_canary.resolve())]
+        if symlink_created:
+            escape_paths.append("linked_model.json")
+        for idx, raw_path in enumerate(escape_paths, start=1):
+            dag["nodes"].append({
+                "artifact_id": f"MODEL-ESCAPE-{idx}",
+                "role": "model_contract",
+                "path": raw_path,
+                "producer_id": "test",
+                "dependencies": [],
+                "lifecycle": "mutable",
+                "freshness": "current",
+            })
+        write_json(dag_path, dag)
+
+        # Also point run_manifest.roots.model_contract outside project_root for each escape style.
+        for idx, raw_root in enumerate(escape_paths, start=1):
+            manifest = json.loads((self.project / "run_manifest.json").read_text(encoding="utf-8"))
+            manifest["roots"]["model_contract"] = {"path": raw_root}
+            write_json(self.project / "run_manifest.json", manifest)
+
+            state = load_runtime_state(self.project / "run_manifest.json", project_root=self.project, allow_legacy=False)
+            with self.assertRaises(RuntimeStateError):
+                state.root_path("model_contract")
+            self.assertEqual(_v2_role_entries(state, "model_contract"), [])
+
+            bundle_manifest_path, bundle_manifest = build_bundle(
+                state, self.project, f"escape-{idx}", ["semantic_critic"]
+            )
+            bundle_dir = bundle_manifest_path.parent
+            copied_roles = [entry["role"] for entry in bundle_manifest["files"]]
+            self.assertNotIn("model_contract", copied_roles)
+            for copied in bundle_dir.iterdir():
+                if copied.is_file():
+                    self.assertNotIn("outside_workspace_marker", copied.read_text(encoding="utf-8", errors="replace"))
+
+        # Valid in-tree absolute path must still resolve and materialize into the bundle.
+        in_tree_model = (self.project / "model.json").resolve()
+        manifest = json.loads((self.project / "run_manifest.json").read_text(encoding="utf-8"))
+        manifest["roots"]["model_contract"] = {"path": str(in_tree_model)}
+        write_json(self.project / "run_manifest.json", manifest)
+        state = load_runtime_state(self.project / "run_manifest.json", project_root=self.project, allow_legacy=False)
+        self.assertEqual(state.root_path("model_contract"), in_tree_model)
+        self.assertEqual([p for _, p in _v2_role_entries(state, "model_contract")], [in_tree_model])
+        _, bundle_manifest = build_bundle(state, self.project, "in-tree-ok", ["semantic_critic"])
+        self.assertIn("model_contract", [entry["role"] for entry in bundle_manifest["files"]])
 
 
 if __name__ == "__main__":
