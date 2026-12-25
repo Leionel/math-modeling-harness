@@ -199,6 +199,355 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_dashboard_has_no_innerhtml_append_writes(self) -> None:
+        pattern = re.compile(r"innerHTML\s*\+=")
+        for rel in ("dashboard/index.html", "dashboard/outcomes.js"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertEqual(
+                pattern.findall(text),
+                [],
+                f"{rel} must batch HTML assembly instead of using innerHTML +=",
+            )
+
+    def test_dashboard_frontend_polling_diffing_search_and_settings(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is required to execute dashboard frontend regression tests")
+
+        harness_js = r"""
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const repoRoot = process.argv[1];
+const html = fs.readFileSync(path.join(repoRoot, "dashboard", "index.html"), "utf8");
+const outcomesJs = fs.readFileSync(path.join(repoRoot, "dashboard", "outcomes.js"), "utf8");
+const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>\s*<\/body>/);
+assert.ok(scriptMatch, "inline dashboard script not found");
+const inlineJs = scriptMatch[1];
+
+function makeElement(id = "") {
+  let _innerHTML = "";
+  const listeners = new Map();
+  const el = {
+    id,
+    dataset: {},
+    textContent: "",
+    title: "",
+    value: "",
+    open: false,
+    onclick: null,
+    innerHTMLWrites: 0,
+    get innerHTML() {
+      return _innerHTML;
+    },
+    set innerHTML(val) {
+      this.innerHTMLWrites += 1;
+      _innerHTML = String(val);
+      if (id === "content") {
+        // Recreate child elements that scripts query inside #content
+        elements.delete("search");
+        elements.delete("artifact-list");
+        elements.delete("snapshot-details");
+        if (_innerHTML.includes('id="search"')) {
+          elements.set("search", makeElement("search"));
+        }
+        if (_innerHTML.includes('id="artifact-list"')) {
+          elements.set("artifact-list", makeElement("artifact-list"));
+        }
+        if (_innerHTML.includes('id="snapshot-details"')) {
+          const pre = makeElement("snapshot-pre");
+          const details = makeElement("snapshot-details");
+          details.querySelector = (sel) => (sel === "pre" ? pre : null);
+          elements.set("snapshot-details", details);
+        }
+      }
+    },
+    insertAdjacentHTML(_pos, chunk) {
+      _innerHTML += String(chunk);
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(evt) {
+      for (const fn of listeners.get(evt.type) || []) fn(evt);
+    },
+    closest() {
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    focus() {},
+    setSelectionRange() {},
+  };
+  return el;
+}
+
+const elements = new Map();
+for (const id of [
+  "brand", "project", "nav", "readonly", "breadcrumb", "connection",
+  "refresh", "pause", "theme", "lang", "error", "content", "notice", "inspector",
+]) {
+  elements.set(id, makeElement(id));
+}
+
+const docListeners = new Map();
+let docHidden = false;
+const document = {
+  documentElement: { lang: "zh-CN", dataset: {} },
+  get hidden() {
+    return docHidden;
+  },
+  getElementById(id) {
+    return elements.get(id) || null;
+  },
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+  dispatch(type, evt = {}) {
+    for (const fn of docListeners.get(type) || []) fn(evt);
+  },
+};
+
+const intervals = [];
+const timeouts = new Map();
+let nextTimerId = 1;
+let now = 1700000000000;
+
+const baseSnapshot = {
+  run_id: "RUN-1",
+  project_root: "/tmp/proj",
+  gate_status: "BLOCKED",
+  first_blocked_gate: "M1",
+  stage: "m1",
+  operator_mode: "manual",
+  status_exit_code: 1,
+  gates: [{ gate: "M1", state: "blocked" }],
+  blockers: [{ gate: "M1", message: "missing contract", next_action: "fill contract" }],
+  pending_human_checkpoints: [],
+  artifacts: [
+    { artifact_id: "A1", role: "model_code", freshness: "current", lifecycle: "draft", path: "src/model.py" },
+    { artifact_id: "A2", role: "paper_pdf", freshness: "current", lifecycle: "draft", path: "paper/main.pdf" },
+  ],
+  receipts: [],
+  reviews: [],
+  timeline: [],
+  sources: ["mcp:get_run_state"],
+  user_sources: [],
+  figures: [],
+  question_workbench: { questions: [] },
+};
+
+const fetchQueue = [];
+let fetchCount = 0;
+
+function enqueueSnapshot(obj, ok = true, status = 200) {
+  fetchQueue.push(async () => ({
+    ok,
+    status,
+    async text() {
+      return JSON.stringify(obj);
+    },
+  }));
+}
+
+function enqueueFailure(msg) {
+  fetchQueue.push(async () => {
+    throw new Error(msg);
+  });
+}
+
+const RealDate = Date;
+class FakeDate extends RealDate {
+  constructor(...args) {
+    super(...(args.length ? args : [now]));
+  }
+  static now() {
+    return now;
+  }
+}
+
+const sandbox = {
+  document,
+  Date: FakeDate,
+  URL: { createObjectURL: () => "blob:1", revokeObjectURL: () => {} },
+  navigator: { clipboard: { writeText: async () => {} } },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  setInterval(fn, ms) {
+    intervals.push({ fn, ms });
+    return intervals.length;
+  },
+  setTimeout(fn, ms) {
+    const id = nextTimerId++;
+    timeouts.set(id, { fn, ms });
+    return id;
+  },
+  clearTimeout(id) {
+    timeouts.delete(id);
+  },
+  async fetch(url) {
+    assert.strictEqual(url, "/api/snapshot");
+    fetchCount += 1;
+    const handler = fetchQueue.shift();
+    assert.ok(handler, "unexpected fetch call #" + fetchCount);
+    return handler();
+  },
+  console,
+  encodeURIComponent,
+  JSON,
+  Error,
+  Set,
+  Object,
+  String,
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+
+async function flush() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+(async () => {
+  // Initial load
+  enqueueSnapshot(baseSnapshot);
+  vm.createContext(sandbox);
+  vm.runInContext(outcomesJs, sandbox, { filename: "outcomes.js" });
+  vm.runInContext(inlineJs, sandbox, { filename: "index.html" });
+  await flush();
+
+  assert.strictEqual(fetchCount, 1, "initial refresh should fetch once");
+  const contentEl = elements.get("content");
+  const writesAfterInit = contentEl.innerHTMLWrites;
+
+  // 1) Hidden-tab gating on 10s interval
+  assert.strictEqual(intervals.length, 1);
+  assert.strictEqual(intervals[0].ms, 10000);
+  docHidden = true;
+  intervals[0].fn();
+  await flush();
+  assert.strictEqual(fetchCount, 1, "hidden tab must skip interval refresh");
+
+  // Returning to visible triggers one immediate refresh
+  docHidden = false;
+  now += 15000;
+  enqueueSnapshot(baseSnapshot);
+  document.dispatch("visibilitychange");
+  await flush();
+  assert.strictEqual(fetchCount, 2, "visibilitychange to visible must refresh once");
+
+  // 2) Unchanged snapshot skips render() and updates #connection
+  assert.strictEqual(
+    contentEl.innerHTMLWrites,
+    writesAfterInit,
+    "unchanged snapshot must not rewrite #content",
+  );
+  const connAfterSame = elements.get("connection").textContent;
+  assert.ok(connAfterSame.length > 0);
+
+  // Paused tab skips visibilitychange refresh
+  elements.get("pause").onclick();
+  document.dispatch("visibilitychange");
+  await flush();
+  assert.strictEqual(fetchCount, 2, "paused tab must skip visibilitychange refresh");
+  elements.get("pause").onclick(); // resume
+
+  // 3) Transport error recovery: failure renders error, next identical payload clears it & re-renders
+  enqueueFailure("network down");
+  now += 10000;
+  intervals[0].fn();
+  await flush();
+  assert.strictEqual(fetchCount, 3);
+  assert.ok(elements.get("error").innerHTML.includes("network down"));
+  const writesAfterError = contentEl.innerHTMLWrites;
+
+  enqueueSnapshot(baseSnapshot);
+  now += 10000;
+  intervals[0].fn();
+  await flush();
+  assert.strictEqual(fetchCount, 4);
+  assert.strictEqual(elements.get("error").innerHTML, "");
+  assert.strictEqual(
+    contentEl.innerHTMLWrites,
+    writesAfterError + 1,
+    "recovery from transportError must re-render even if snapshot text matches previous",
+  );
+
+  // 4) Outcomes view batches innerHTML into a single write
+  const clickBtn = (dataset) => ({
+    target: {
+      closest: (sel) =>
+        Object.keys(dataset).some((k) =>
+          sel.includes("data-" + k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())),
+        )
+          ? { dataset }
+          : null,
+    },
+  });
+  const writesBeforeOutcomes = contentEl.innerHTMLWrites;
+  document.dispatch("click", clickBtn({ view: "outcomes" }));
+  assert.strictEqual(
+    contentEl.innerHTMLWrites,
+    writesBeforeOutcomes + 1,
+    "renderOutcomes must write #content.innerHTML exactly once",
+  );
+
+  // 5) Scoped debounced #search preserves #search element identity
+  document.dispatch("click", clickBtn({ view: "results" }));
+  const searchEl = elements.get("search");
+  const listEl = elements.get("artifact-list");
+  assert.ok(searchEl && listEl, "results view must separate #search and #artifact-list");
+  const writesBeforeSearch = contentEl.innerHTMLWrites;
+  const listWritesBeforeSearch = listEl.innerHTMLWrites;
+
+  searchEl.value = "model";
+  document.dispatch("input", { target: searchEl });
+  assert.strictEqual(elements.get("search"), searchEl, "#search node must not be replaced");
+  assert.strictEqual(contentEl.innerHTMLWrites, writesBeforeSearch, "typing must not rewrite #content");
+  assert.strictEqual(listEl.innerHTMLWrites, listWritesBeforeSearch, "search must be debounced");
+  assert.strictEqual(timeouts.size, 1);
+  const [timer] = timeouts.values();
+  assert.strictEqual(timer.ms, 100);
+  timer.fn();
+  assert.strictEqual(listEl.innerHTMLWrites, listWritesBeforeSearch + 1);
+  assert.ok(listEl.innerHTML.includes("src/model.py"));
+  assert.ok(!listEl.innerHTML.includes("paper/main.pdf"));
+
+  // 6) Lazy Settings <details> JSON serialization
+  document.dispatch("click", clickBtn({ view: "settings" }));
+  const details = elements.get("snapshot-details");
+  assert.ok(details, "settings view must render #snapshot-details");
+  const pre = details.querySelector("pre");
+  assert.strictEqual(pre.textContent, "", "collapsed Settings <pre> must stay empty");
+  details.open = true;
+  details.dispatchEvent({ type: "toggle" });
+  assert.strictEqual(
+    pre.textContent,
+    JSON.stringify(baseSnapshot, null, 2),
+    "expanding Settings <details> must populate formatted snapshot JSON",
+  );
+
+  console.log("frontend-regression-ok");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        result = subprocess.run(
+            [node, "-e", harness_js, str(ROOT)],
+            text=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("frontend-regression-ok", result.stdout)
+
     def test_cli_rejects_missing_or_non_directory_project(self) -> None:
         missing = Path(self.temp.name) / "does-not-exist"
         file_path = Path(self.temp.name) / "not-a-dir.txt"
@@ -291,6 +640,8 @@ const ctx = {
   encodeURIComponent,
   setInterval: () => 0,
   clearInterval: () => {},
+  setTimeout: () => 0,
+  clearTimeout: () => {},
   fetch: () => new Promise(() => {}),
   matchMedia: () => ({ matches: false, addEventListener() {} }),
   localStorage: { getItem: () => null, setItem() {} },
