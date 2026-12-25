@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,12 +15,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import child_env, load_structured, rel_path, resolve_path, sha256_file, write_json  # noqa: E402
+from checker_dispatch import run_checker_command  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from v2_gate_runtime import _v2_role_path  # noqa: E402
 
 
 def run_check(label: str, command: list[str]) -> dict[str, Any]:
-    result = subprocess.run(command, text=True, capture_output=True, encoding="utf-8", errors="replace", env=child_env(), check=False)
+    result = run_checker_command(command, env=child_env())
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -74,7 +75,7 @@ def apply_profile(args: argparse.Namespace) -> argparse.Namespace:
     return args
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract")
     parser.add_argument("--run-manifest")
@@ -182,7 +183,7 @@ def main() -> int:
         action="store_true",
         help="Require every frozen display value to appear in the extracted PDF text (forwarded to check_math_pdf_consistency).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.project_root).resolve()
     if args.manifest:
         manifest_path = resolve_path(args.manifest, root).resolve()
