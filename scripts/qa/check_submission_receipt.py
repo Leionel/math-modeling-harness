@@ -13,7 +13,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import rel_path, require_within, resolve_path, sha256_file  # noqa: E402
+from _common import rel_path, require_within, resolve_path, verify_file_ref  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
@@ -38,25 +38,16 @@ def check_submission_receipt(receipt_path: Path, root: Path, schema_dir: Path) -
     if not isinstance(value, dict):
         value = {}
 
-    def verify_ref(owner: str, ref: Any) -> Path | None:
-        if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
-            return None
-        try:
-            path = require_within(resolve_path(ref["path"], root).resolve(), root, label=owner)
-        except ValueError as exc:
-            errors.append(str(exc))
-            return None
-        if not path.is_file():
-            errors.append(f"{owner} does not exist: {ref['path']}")
-            return None
-        if ref.get("sha256") != sha256_file(path):
-            errors.append(f"{owner} sha256 drift: {ref['path']}")
-        return path
-
-    manifest_path = verify_ref("submission_manifest", value.get("submission_manifest"))
-    submitted_path = verify_ref("submitted_file", value.get("submitted_file"))
+    manifest_path = verify_file_ref(
+        value.get("submission_manifest"), root, "submission_manifest", errors, within_root=True, report_invalid_ref=False
+    )
+    submitted_path = verify_file_ref(
+        value.get("submitted_file"), root, "submitted_file", errors, within_root=True, report_invalid_ref=False
+    )
     for index, evidence_ref in enumerate(value.get("evidence", [])):
-        verify_ref(f"evidence[{index}]", evidence_ref)
+        verify_file_ref(
+            evidence_ref, root, f"evidence[{index}]", errors, within_root=True, report_invalid_ref=False
+        )
 
     manifest: dict[str, Any] = {}
     if manifest_path is not None:
@@ -84,7 +75,9 @@ def check_submission_receipt(receipt_path: Path, root: Path, schema_dir: Path) -
 
     if manifest:
         run_manifest_ref = manifest.get("run_manifest")
-        run_manifest_path = verify_ref("submission_manifest.run_manifest", run_manifest_ref)
+        run_manifest_path = verify_file_ref(
+            run_manifest_ref, root, "submission_manifest.run_manifest", errors, within_root=True, report_invalid_ref=False
+        )
         if run_manifest_path is not None:
             try:
                 state = load_runtime_state(run_manifest_path, project_root=root, allow_legacy=False)

@@ -15,7 +15,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import child_env, load_structured, rel_path, resolve_path, sha256_file  # noqa: E402
+from _common import child_env, load_structured, rel_path, resolve_path, sha256_file, verify_file_ref  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from v2_gate_runtime import _v2_gate  # noqa: E402
 from gate_order import GATE_ORDER  # noqa: E402, F401 - re-exported single source
@@ -375,35 +375,16 @@ def main() -> int:
     )
     require_hashes = integrity_mode == "submission"
 
-    def verify_file_ref(owner: str, ref: Any, *, path_key: str = "path", hash_key: str = "sha256") -> Path | None:
-        if not isinstance(ref, dict):
-            errors.append(f"{owner} must be an object with path")
-            return None
-        raw_path = ref.get(path_key)
-        expected_hash = ref.get(hash_key)
-        if not isinstance(raw_path, str) or not raw_path:
-            errors.append(f"{owner}.{path_key} must be non-empty")
-            return None
-        if raw_path.startswith(("http://", "https://", "s3://", "artifact://")):
-            warnings.append(f"{owner} uses an external path; local hash verification skipped")
-            return None
-        path = resolve_path(raw_path, root).resolve()
-        if not path.is_file():
-            message = f"{owner} path does not exist: {raw_path}"
-            (errors if enforce_file_existence else warnings).append(message)
-            return None
-        if expected_hash is None:
-            if require_hashes:
-                errors.append(f"{owner}.{hash_key} is required in submission integrity mode")
-            return path
-        actual_hash = sha256_file(path)
-        if expected_hash != actual_hash:
-            errors.append(f"{owner} sha256 drift: expected {expected_hash}, actual {actual_hash}")
-        return path
+    ref_options: dict[str, Any] = {
+        "warnings": warnings,
+        "require_hash": require_hashes,
+        "allow_external_uri": True,
+        "missing_is_error": enforce_file_existence,
+    }
 
-    model_contract_path = verify_file_ref("model_contract", manifest.get("model_contract"))
+    model_contract_path = verify_file_ref(manifest.get("model_contract"), root, "model_contract", errors, **ref_options)
     for index, artifact in enumerate(artifacts):
-        verify_file_ref(f"artifacts[{index}]", artifact)
+        verify_file_ref(artifact, root, f"artifacts[{index}]", errors, **ref_options)
 
     for name in GATE_ORDER:
         gate = gates.get(name, {}) if isinstance(gates, dict) else {}
@@ -504,7 +485,7 @@ def main() -> int:
             errors.append(f"{label} failed without a JSON report")
 
     def verify_review(owner: str, row: dict[str, Any], *, deterministic: bool = False) -> None:
-        path = verify_file_ref(owner, row, path_key="report", hash_key="report_sha256")
+        path = verify_file_ref(row, root, owner, errors, path_key="report", hash_key="report_sha256", **ref_options)
         if path is None:
             errors.append(f"{owner} requires a current report")
             return
@@ -575,7 +556,7 @@ def main() -> int:
                 if not required_roles.issubset(input_roles):
                     errors.append(f"{owner} report is missing required hashed input roles")
                 for index, ref in enumerate(inputs):
-                    verify_file_ref(f"{owner}.inputs[{index}]", ref)
+                    verify_file_ref(ref, root, f"{owner}.inputs[{index}]", errors, **ref_options)
                 if quality_profile:
                     fresh_ok, fresh_message = rerun_enhanced_deterministic_qa(
                         root=root,
@@ -612,7 +593,7 @@ def main() -> int:
         checkpoint = rows[-1]
         checkpoint_refs: set[tuple[Any, Any]] = set()
         for index, ref in enumerate(checkpoint.get("artifacts", [])):
-            verify_file_ref(f"human_checkpoints[{stage}].artifacts[{index}]", ref)
+            verify_file_ref(ref, root, f"human_checkpoints[{stage}].artifacts[{index}]", errors, **ref_options)
             if isinstance(ref, dict):
                 checkpoint_refs.add((ref.get("path"), ref.get("sha256")))
         required_refs: list[dict[str, Any]] = []
@@ -978,7 +959,9 @@ def main() -> int:
                                     ],
                                 )
                     for index, report_ref in enumerate(frozen.get("validation_snapshot", [])):
-                        report_path = verify_file_ref(f"P2 validation_snapshot[{index}]", report_ref)
+                        report_path = verify_file_ref(
+                            report_ref, root, f"P2 validation_snapshot[{index}]", errors, **ref_options
+                        )
                         if report_path is None:
                             continue
                         report = load_structured(report_path)
@@ -986,7 +969,11 @@ def main() -> int:
                             raise ValueError(f"validation report {report_ref.get('path')} must be an object")
                         measurement_ref = report.get("measurement_snapshot")
                         measurement_path = verify_file_ref(
-                            f"P2 validation report {report_ref.get('path')}.measurement_snapshot", measurement_ref
+                            measurement_ref,
+                            root,
+                            f"P2 validation report {report_ref.get('path')}.measurement_snapshot",
+                            errors,
+                            **ref_options,
                         )
                         if measurement_path is None:
                             continue
