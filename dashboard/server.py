@@ -418,7 +418,7 @@ def serve(project: Path, port: int, host: str = "127.0.0.1") -> int:
         return 2
     allowed = os.environ.get(ALLOWED_ROOTS_ENV, "")
     roots = [Path(item).expanduser().resolve() for item in allowed.split(os.pathsep) if item.strip()]
-    if roots and resolved not in roots:
+    if roots and not any(mcp_server.is_within(resolved, root) for root in roots):
         print(
             f"refusing to serve {project}: not in {ALLOWED_ROOTS_ENV} "
             f"({allowed!r}); unset it to serve any single explicit project",

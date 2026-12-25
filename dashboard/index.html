@@ -689,6 +689,97 @@
         background: var(--soft);
         margin: 18px 0;
       }
+      .runs-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin: 20px 0 22px;
+        padding: 10px 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        box-shadow: 0 1px 2px #102a4308;
+      }
+      .runs-filter-left {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        flex: 1 1 260px;
+        min-width: 0;
+      }
+      .runs-search-wrap {
+        position: relative;
+        flex: 1 1 220px;
+        max-width: 290px;
+        min-width: 180px;
+      }
+      .runs-search-wrap input {
+        width: 100%;
+        padding: 6px 32px 6px 12px;
+        font-size: 12.5px;
+        color: var(--ink);
+        background: var(--soft);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .runs-search-wrap input:focus {
+        background: var(--panel);
+      }
+      .kbd-hint {
+        position: absolute;
+        right: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        padding: 1px 6px;
+        font:
+          11px/1.3 "Cascadia Mono",
+          Consolas,
+          monospace;
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        pointer-events: none;
+      }
+      .filter-pills {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+      }
+      .filter-pill {
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 500;
+        border: 1px solid transparent;
+        background: var(--soft);
+        color: var(--muted);
+      }
+      .filter-pill:hover {
+        background: var(--line);
+        color: var(--ink);
+      }
+      .filter-pill[aria-pressed="true"] {
+        background: #16384c;
+        color: #fff;
+        border-color: #16384c;
+      }
+      :root[data-theme="dark"] .filter-pill[aria-pressed="true"] {
+        background: var(--blue);
+        color: #141922;
+        border-color: var(--blue);
+      }
+      .shortcut-hint {
+        margin-top: 20px;
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
+        font-size: 11.5px;
+        color: var(--muted);
+      }
       @media (prefers-reduced-motion: reduce) {
         button {
           transition: none;
@@ -787,7 +878,8 @@
           <div class="tools">
             <span id="connection" role="status"></span
             ><button id="refresh"></button><button id="pause"></button
-            ><button id="theme"></button><button id="lang"></button>
+            ><button id="theme"></button><button id="shell"></button
+            ><button id="lang"></button>
           </div>
         </header>
         <div class="workspace">
@@ -815,13 +907,21 @@
                 "'": "&#39;",
               })[c],
           );
+      function defaultShell() {
+        const ua = `${navigator.platform || ""} ${navigator.userAgent || ""}`;
+        return /win/i.test(ua) ? "powershell" : "posix";
+      }
       let lang = "zh",
         theme = "light",
+        shell = defaultShell(),
         view = "overview",
         data = null,
         selection = null,
         filter = "all",
         query = "",
+        runsQuery = "",
+        runsStage = "all",
+        runsExit = "all",
         questionFilter = "all",
         outcomeTab = "all",
         paused = false,
@@ -845,7 +945,17 @@
       try {
         lang = localStorage.getItem("harness-console-lang") || "zh";
         theme = localStorage.getItem("harness-console-theme") || "light";
+        const savedShell = localStorage.getItem("harness-console-shell");
+        if (savedShell === "posix" || savedShell === "powershell")
+          shell = savedShell;
       } catch {}
+      const shellLabel = (s = shell) =>
+        s === "powershell" ? "PowerShell" : "Bash";
+      function pickCommand(cmdObj, preferred = shell) {
+        if (!cmdObj || typeof cmdObj !== "object") return "";
+        const alt = preferred === "powershell" ? "posix" : "powershell";
+        return cmdObj[preferred] || cmdObj[alt] || "";
+      }
       const tr = (zh, en) => (lang === "zh" ? zh : en);
       const words = {
         overview: ["概览", "Overview"],
@@ -951,6 +1061,7 @@
           ? tr("继续刷新", "Resume")
           : tr("暂停刷新", "Pause");
         $("theme").textContent = tr("主题：", "Theme: ") + theme;
+        $("shell").textContent = tr("Shell：", "Shell: ") + shellLabel();
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
         $("connection").textContent = transportError
           ? data
@@ -1064,7 +1175,7 @@
               )
               .join(
                 "",
-              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")}</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
+              )}</div><section class="action"><div class="eyebrow">${tr("当前工作", "Current work")} · ${esc(blocked || data.stage || "—")}</div><h2>${esc(word(data.gate_status))}</h2><p>${esc(data.next_action || data.next_actions?.[0] || tr("没有可推导的下一步，请检查来源。", "No next action available; inspect sources."))}</p><div class="tools"><button class="primary" data-copy="check">${tr("复制检查命令", "Copy check command")} (${esc(shellLabel())})</button><button data-view="results">${tr("浏览已有成果", "Browse deliverables")}</button></div></section><div class="section-head"><h2>${tr("需要处理", "Needs attention")}</h2><span class="muted small">${(data.blockers || []).length} ${tr("条 Gate 诊断", "gate diagnostics")}</span></div>` +
             list(data.blockers || [], (b, i) =>
               row(
                 "issue",
@@ -1078,6 +1189,111 @@
         } else if (view === "outcomes") {
           renderOutcomes();
         } else if (view === "runs") {
+          const baseStages = ["M1", "P1", "P2", "W1"];
+          const extraStages = (data.receipts || [])
+            .map((r) => String(r.stage || "").trim())
+            .filter(
+              (s) =>
+                s &&
+                !baseStages.some((b) => b.toLowerCase() === s.toLowerCase()),
+            );
+          const stageOptions = [...baseStages, ...new Set(extraStages)];
+          const q = runsQuery.trim().toLowerCase();
+          const st = runsStage.toLowerCase();
+          const filteredReceipts = (data.receipts || [])
+            .map((r, i) => ({ r, i }))
+            .filter(({ r }) => {
+              if (
+                q &&
+                ![
+                  r.receipt_id,
+                  r.stage,
+                  r.path,
+                  String(r.exit_code ?? ""),
+                  ...(r.argv || []),
+                ]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(q)
+              )
+                return false;
+              if (
+                runsStage !== "all" &&
+                String(r.stage || "").toLowerCase() !== st
+              )
+                return false;
+              if (runsExit === "zero" && r.exit_code !== 0) return false;
+              if (
+                runsExit === "nonzero" &&
+                (r.exit_code === 0 ||
+                  r.exit_code === null ||
+                  r.exit_code === undefined)
+              )
+                return false;
+              return true;
+            });
+          const filteredReviews = (data.reviews || [])
+            .map((r, i) => ({ r, i }))
+            .filter(({ r }) => {
+              if (
+                q &&
+                ![r.perspective, r.verdict, r.independence_level, r.path]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(q)
+              )
+                return false;
+              if (
+                runsStage !== "all" &&
+                ![r.stage, r.perspective, r.path]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(st)
+              )
+                return false;
+              if (runsExit === "zero" && r.verdict !== "pass") return false;
+              if (runsExit === "nonzero" && (!r.verdict || r.verdict === "pass"))
+                return false;
+              return true;
+            });
+          const filteredTimeline = [...(data.timeline || [])]
+            .reverse()
+            .filter((e) => {
+              if (
+                q &&
+                ![e.label, e.detail, e.kind, e.at]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(q)
+              )
+                return false;
+              if (
+                runsStage !== "all" &&
+                ![e.label, e.detail].join(" ").toLowerCase().includes(st)
+              )
+                return false;
+              if (runsExit === "zero" && e.ok !== true) return false;
+              if (runsExit === "nonzero" && e.ok !== false) return false;
+              return true;
+            });
+          const filterBar =
+            `<div class="runs-filter-bar">` +
+            `<div class="runs-filter-left">` +
+            `<div class="runs-search-wrap"><input id="runs-search" type="text" aria-label="${tr("搜索回执、评审或活动", "Search receipts, reviews, or activity")}" placeholder="${tr("搜索回执、评审或活动", "Search receipts, reviews, or activity")}" value="${esc(runsQuery)}"><kbd class="kbd-hint">/</kbd></div>` +
+            `<div class="filter-pills" role="group" aria-label="${tr("按阶段筛选", "Filter by stage")}">` +
+            `<button class="filter-pill" data-runs-stage="all" aria-pressed="${runsStage === "all"}">${tr("全部阶段", "All stages")}</button>` +
+            stageOptions
+              .map(
+                (s) =>
+                  `<button class="filter-pill" data-runs-stage="${esc(s)}" aria-pressed="${runsStage.toLowerCase() === s.toLowerCase()}">${esc(s)}</button>`,
+              )
+              .join("") +
+            `</div></div>` +
+            `<div class="filter-pills" role="group" aria-label="${tr("按退出码筛选", "Filter by exit code")}">` +
+            `<button class="filter-pill" data-runs-exit="all" aria-pressed="${runsExit === "all"}">${tr("全部退出码", "All exits")}</button>` +
+            `<button class="filter-pill" data-runs-exit="zero" aria-pressed="${runsExit === "zero"}">${tr("退出码 0", "Exit 0")}</button>` +
+            `<button class="filter-pill" data-runs-exit="nonzero" aria-pressed="${runsExit === "nonzero"}">${tr("非零", "Non-zero")}</button>` +
+            `</div></div>`;
           $("content").innerHTML =
             head(
               tr("执行与验证证据", "Execution & review evidence"),
@@ -1086,8 +1302,9 @@
                 "Receipts, selection and reviews from recorded evidence.",
               ),
             ) +
+            filterBar +
             `<div class="section-head"><h2>${tr("执行回执", "Execution receipts")}</h2></div>` +
-            list(data.receipts || [], (r, i) =>
+            list(filteredReceipts, ({ r, i }) =>
               row(
                 "receipt",
                 i,
@@ -1097,7 +1314,7 @@
               ),
             ) +
             `<div class="section-head"><h2>${tr("评审", "Reviews")}</h2></div>` +
-            list(data.reviews || [], (r, i) =>
+            list(filteredReviews, ({ r, i }) =>
               row(
                 "review",
                 i,
@@ -1108,7 +1325,7 @@
             ) +
             `<div class="section-head"><h2>${tr("最近活动", "Recent activity")}</h2></div>` +
             list(
-              [...(data.timeline || [])].reverse(),
+              filteredTimeline,
               (e) =>
                 `<div class="row"><b>${esc(e.label)}</b><p>${esc(e.at || "—")} · ${esc(e.detail)}</p></div>`,
             );
@@ -1254,7 +1471,7 @@
         if (selected?.kind === "issue") {
           const b = data.blockers?.[selected.id];
           if (b)
-            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")}</button><button data-copy="posix">${tr("复制 bash 复查", "Copy bash recheck")}</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")}</button>` : ""}</div>`;
+            body = `<dl><dt>Gate</dt><dd>${esc(String(b.gate).toUpperCase())}</dd><dt>${tr("中文解释", "Explanation (Chinese)")}</dt><dd>${esc(b.action?.summary_zh || b.message)}<p>${esc(b.action?.corrective_action_zh || "")}</p></dd><dt>${tr("诊断原文", "Reported diagnostic")}</dt><dd>${esc(b.message)}</dd><dt>${tr("修复方向", "Repair direction")}</dt><dd>${esc(b.next_action)}</dd></dl><div class="links"><button data-copy="check">${tr("复制复查命令", "Copy recheck command")} (${esc(shellLabel())})</button>${b.action?.target_source_id ? `<button data-kind="source" data-id="${esc(b.action.target_source_id)}">${tr("查看目标源文件", "View target source")}</button><button data-copy="compile">${tr("复制编译命令", "Copy compile command")} (${esc(shellLabel())})</button>` : ""}</div>`;
         } else if (selected?.kind === "source") {
           const s = (data.user_sources || []).find(
             (s) => s.source_id === selected.id,
@@ -1349,7 +1566,7 @@
           }
         }
         $("inspector").innerHTML =
-          `<h2>${esc(title)}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+          `<h2>${esc(title)}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details><div class="shortcut-hint">${tr("快捷键：/ 搜索 · r 刷新 · Esc 清除", "Shortcuts: / search · r refresh · Esc clear")}</div>`;
         const loadBtn = $("load-source");
         if (loadBtn)
           loadBtn.onclick = async () => {
@@ -1374,20 +1591,25 @@
             }
           };
       }
-      function checkCommand() {
+      function checkCommand(targetShell = shell) {
         const gate = String(data?.first_blocked_gate || "").toUpperCase(),
-          root = String(data?.project_root || "").replace(/'/g, "''");
+          rawRoot = String(data?.project_root || ""),
+          root =
+            targetShell === "powershell"
+              ? rawRoot.replace(/'/g, "''")
+              : rawRoot.replace(/'/g, "'\\''");
         return gate && names[gate]
           ? `harness check ${gate} --project '${root}' --json`
           : `harness status --project '${root}' --json`;
       }
       document.addEventListener("click", async (e) => {
         const b = e.target.closest(
-          "[data-view],[data-kind],[data-filter],[data-copy]",
+          "[data-view],[data-kind],[data-filter],[data-copy],[data-runs-stage],[data-runs-exit]",
         );
         if (!b) return;
         if (b.dataset.copy) {
           let copiedText = "";
+          const targetShell = b.dataset.copy === "posix" ? "posix" : shell;
           try {
             const selectedIssue =
               selection?.kind === "issue"
@@ -1399,39 +1621,46 @@
             );
             const text =
               b.dataset.copy === "posix"
-                ? action?.command?.posix || checkCommand()
+                ? pickCommand(action?.command, "posix") || checkCommand("posix")
                 : b.dataset.copy === "compile"
-                  ? action?.compile_command?.powershell || checkCommand()
+                  ? pickCommand(action?.compile_command, targetShell) ||
+                    checkCommand(targetShell)
                   : b.dataset.copy === "path"
-                    ? data.project_root.replace(/[\\/]$/, "") +
-                      "/" +
-                      source.path
-                    : action?.command?.powershell || checkCommand();
+                    ? source
+                      ? data.project_root.replace(/[\\/]$/, "") +
+                        "/" +
+                        source.path
+                      : ""
+                    : pickCommand(action?.command, targetShell) ||
+                      checkCommand(targetShell);
             copiedText = text;
             await navigator.clipboard.writeText(text);
-            $("notice").textContent = tr(
-              "已复制" +
-                (b.dataset.copy === "path"
-                  ? "文件路径"
-                  : b.dataset.copy === "posix"
-                    ? " bash 命令"
-                    : " PowerShell 命令"),
+            $("notice").textContent =
               b.dataset.copy === "path"
-                ? "File path copied"
-                : b.dataset.copy === "posix"
-                  ? "bash command copied"
-                  : "PowerShell command copied",
-            );
+                ? tr("已复制文件路径", "File path copied")
+                : tr(
+                    `已复制 ${shellLabel(targetShell)} 命令`,
+                    `${shellLabel(targetShell)} command copied`,
+                  );
           } catch {
-            $("notice").textContent = copiedText || checkCommand();
+            $("notice").textContent = copiedText || checkCommand(targetShell);
           }
           return;
         }
-        if (b.dataset.view) {
+        if (b.dataset.runsStage) {
+          runsStage = b.dataset.runsStage;
+          selection = null;
+        } else if (b.dataset.runsExit) {
+          runsExit = b.dataset.runsExit;
+          selection = null;
+        } else if (b.dataset.view) {
           view = b.dataset.view;
           selection = null;
           filter = "all";
           query = "";
+          runsQuery = "";
+          runsStage = "all";
+          runsExit = "all";
         } else if (b.dataset.filter) {
           filter = b.dataset.filter;
           selection = null;
@@ -1449,6 +1678,75 @@
           render();
           $("search").focus();
           $("search").setSelectionRange(start, start);
+        } else if (e.target.id === "runs-search") {
+          runsQuery = e.target.value;
+          const start = e.target.selectionStart;
+          render();
+          $("runs-search").focus();
+          $("runs-search").setSelectionRange(start, start);
+        }
+      });
+      function isEditableTarget(target) {
+        if (!target) return false;
+        const tag = String(target.tagName || "").toUpperCase();
+        return (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target.isContentEditable === true
+        );
+      }
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          let changed = false;
+          if (selection) {
+            selection = null;
+            if (previewBlob) {
+              URL.revokeObjectURL(previewBlob);
+              previewBlob = null;
+            }
+            changed = true;
+          } else if (
+            view === "runs" &&
+            (runsQuery || runsStage !== "all" || runsExit !== "all")
+          ) {
+            runsQuery = "";
+            runsStage = "all";
+            runsExit = "all";
+            changed = true;
+          } else if (query || filter !== "all") {
+            query = "";
+            filter = "all";
+            changed = true;
+          }
+          if (
+            document.activeElement &&
+            (document.activeElement.id === "runs-search" ||
+              document.activeElement.id === "search")
+          ) {
+            document.activeElement.blur();
+          }
+          if (changed) render();
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target))
+          return;
+        if (e.key === "/") {
+          e.preventDefault();
+          let input = $("runs-search") || $("search");
+          if (!input) {
+            view = "runs";
+            selection = null;
+            render();
+            input = $("runs-search");
+          }
+          if (input) {
+            input.focus();
+            input.select();
+          }
+        } else if (e.key === "r" && !e.shiftKey) {
+          e.preventDefault();
+          refresh();
         }
       });
       async function refresh() {
@@ -1487,6 +1785,13 @@
           theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
         try {
           localStorage.setItem("harness-console-theme", theme);
+        } catch {}
+        render();
+      };
+      $("shell").onclick = () => {
+        shell = shell === "posix" ? "powershell" : "posix";
+        try {
+          localStorage.setItem("harness-console-shell", shell);
         } catch {}
         render();
       };

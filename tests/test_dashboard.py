@@ -199,6 +199,59 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
 
+    def test_serve_accepts_child_project_inside_allowed_parent_root(self) -> None:
+        class _FakeServer:
+            server_address = ("127.0.0.1", 8765)
+
+            def serve_forever(self) -> None:
+                raise KeyboardInterrupt
+
+            def server_close(self) -> None:
+                return None
+
+        with patch.dict(os.environ, {"DASHBOARD_ALLOWED_ROOTS": str(self.project.parent)}), \
+                patch.object(console, "ThreadingHTTPServer", return_value=_FakeServer()) as mock_http:
+            code = console.serve(self.project, 0)
+        self.assertEqual(code, 0)
+        mock_http.assert_called_once()
+        self.assertEqual(console.Handler.root, self.project.resolve())
+
+    def test_serve_rejects_prefix_colliding_root(self) -> None:
+        prefix_root = self.project.parent / "pro"
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "dashboard" / "server.py"), "--project", str(self.project), "--port", "0"],
+            text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+            env={**os.environ, "DASHBOARD_ALLOWED_ROOTS": str(prefix_root)},
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("refusing to serve", result.stderr)
+
+    def test_served_assets_include_shell_selector_runs_filters_and_shortcuts(self) -> None:
+        status, html_bytes = self.get("/")
+        self.assertEqual(status, 200)
+        html = html_bytes.decode("utf-8")
+        for needle in (
+            'id="shell"',
+            "harness-console-shell",
+            "function defaultShell()",
+            "function pickCommand(",
+            'id="runs-search"',
+            "data-runs-stage",
+            "data-runs-exit",
+            'addEventListener("keydown"',
+            "function isEditableTarget(",
+            "shortcut-hint",
+        ):
+            self.assertIn(needle, html)
+
+        js_status, js_bytes = self.get("/outcomes.js")
+        self.assertEqual(js_status, 200)
+        js = js_bytes.decode("utf-8")
+        self.assertIn("pickCommand(f.request_command", js)
+        self.assertIn("pickCommand(f.collect_command", js)
+        self.assertNotIn("f.collect_command.powershell", js)
+        self.assertNotIn("f.request_command.powershell", js)
+
     def test_cli_rejects_missing_or_non_directory_project(self) -> None:
         missing = Path(self.temp.name) / "does-not-exist"
         file_path = Path(self.temp.name) / "not-a-dir.txt"
