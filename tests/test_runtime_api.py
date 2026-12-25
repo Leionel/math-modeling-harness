@@ -71,14 +71,14 @@ class RuntimeReadApiTest(unittest.TestCase):
         self.assertEqual(stable(view.payload), stable(json.loads(cli.stdout)))
 
     def test_check_gate_equals_check_cli_json(self) -> None:
-        cli = self.run_cli("check", "M1", "--project", str(self.project))
+        cli = self.run_cli("check", "M1", "--project", str(self.project), "--json")
         view = runtime.check_gate(self.project, "m1")
         self.assertEqual(view.exit_code, cli.returncode)
         self.assertEqual(view.payload["gate"], "m1")
         self.assertEqual(stable(view.payload), stable(json.loads(cli.stdout)))
 
     def test_check_gate_strict_equals_check_cli_strict(self) -> None:
-        cli = self.run_cli("check", "M1", "--project", str(self.project), "--strict")
+        cli = self.run_cli("check", "M1", "--project", str(self.project), "--strict", "--json")
         view = runtime.check_gate(self.project, "M1", strict=True)
         self.assertEqual(view.exit_code, cli.returncode)
         self.assertEqual(stable(view.payload), stable(json.loads(cli.stdout)))
