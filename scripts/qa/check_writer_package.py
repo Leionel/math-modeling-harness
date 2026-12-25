@@ -35,12 +35,6 @@ def _strip_latex_comments(text: str) -> str:
     return re.sub(r"(?<!\\)%[^\r\n]*", "", text)
 
 
-def _strip_invisible_comments(text: str) -> str:
-    """Remove TeX and Markdown/HTML comments that cannot reach rendered prose."""
-
-    return re.sub(r"<!--.*?-->", "", _strip_latex_comments(text), flags=re.DOTALL)
-
-
 def _load_tex_tree(path: Path, project_root: Path | None = None) -> str:
     """Expand the same project-contained source used by the other paper checks."""
     return load_tex_source(path, project_root or path.parent).text
