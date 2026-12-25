@@ -7,19 +7,19 @@ Converts tabular data into a compliant data_contract.json matching schemas/data_
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
-from auto_eda import analyze_dataframe, load_dataset
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import sha256_file  # noqa: E402
+from auto_eda import analyze_dataframe, load_dataset  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def compute_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def map_to_contract_dtype(raw_dtype: str) -> str:
@@ -58,7 +58,7 @@ def generate_data_contract(
         raise ValueError(f"split keys do not exist in data: {missing_split_keys}")
     eda = analyze_dataframe(df, data_file.name, target_columns, split_keys, time_boundary)
 
-    file_sha = compute_sha256(data_file)
+    file_sha = sha256_file(data_file)
     d_id = data_id or data_file.stem
     try:
         source_path = data_file.resolve().relative_to(Path.cwd().resolve()).as_posix()

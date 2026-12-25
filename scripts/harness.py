@@ -26,6 +26,7 @@ from gate_order import GATE_ORDER  # noqa: E402
 
 DOCTOR_STAGES = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
 PRESETS = ("sprint", "research", "submission")
+STARTER_TEMPLATES = ("minimal",)
 
 
 def _json(value: Any) -> str:
@@ -203,6 +204,7 @@ def _init(args: argparse.Namespace) -> int:
     from human_surface import ensure_human_surface  # noqa: PLC0415
     from profiles.normalization import resolve_profile  # noqa: PLC0415
     from project_layout import StateLayoutError, active_state_layout, existing_control_paths  # noqa: PLC0415
+    from starter_templates import apply_starter_template, check_starter_conflicts  # noqa: PLC0415
 
     root = _project(args)
     try:
@@ -290,14 +292,49 @@ def _init(args: argparse.Namespace) -> int:
         "artifact_dag.json": dag,
         "run_index.json": index,
     }
-    for name, value in outputs.items():
+    for name in outputs:
         path = root / name
         if path.exists() and not args.force:
             raise ValueError(f"refusing to overwrite existing file: {path}")
-        path.write_text(_json(value), encoding="utf-8")
+    if args.starter:
+        check_starter_conflicts(root, args.starter, force=args.force)
+    for name, value in outputs.items():
+        (root / name).write_text(_json(value), encoding="utf-8")
     human_surface = ensure_human_surface(root)
+    starter_files: list[str] = []
+    if args.starter:
+        starter_files = apply_starter_template(
+            root,
+            args.starter,
+            project_id=project_id,
+            run_id=run_id,
+            created_human_surface=human_surface.get("created", []),
+            force=args.force,
+        )
     result = {"ok": True, "schema_version": "2.0", "project_root": str(root), "preset": args.preset, "competition": args.competition, "profile_status": "seed", "profile_source": source, "files": sorted(outputs), "human_surface": human_surface}
-    _emit(result, machine=args.json, human=f"initialized v2 project at {root}\npreset: {args.preset}\ncompetition profile: seed ({source})\nfiles: {', '.join(sorted(outputs))}")
+    created_surface = list(human_surface.get("created", []))
+    created_markdown = [path for path in created_surface if path.endswith(".md")]
+    created_authoring = [path for path in created_surface if not path.endswith(".md")]
+    human_lines = [
+        f"initialized v2 project at {root}",
+        f"preset: {args.preset}",
+        f"competition profile: seed ({source})",
+        f"files: {', '.join(sorted(outputs))}",
+    ]
+    if created_markdown:
+        human_lines.append(f"markdown drafts: {', '.join(created_markdown)}")
+    if created_authoring:
+        human_lines.append(f"authoring templates: {', '.join(created_authoring)}")
+    if starter_files:
+        human_lines.append(f"starter ({args.starter}): {', '.join(starter_files)}")
+    human_lines.extend([
+        "next commands:",
+        f"  harness status --project {root}",
+        f"  harness prepare M1 --project {root}",
+    ])
+    if args.starter == "minimal":
+        human_lines.append(f"  harness execute --project {root} --stage smoke -- python model.py --smoke")
+    _emit(result, machine=args.json, human="\n".join(human_lines))
     return 0
 
 
@@ -1169,14 +1206,62 @@ def _add_common(parser: argparse.ArgumentParser, *, machine: bool = True) -> Non
         parser.add_argument("--json", action="store_true", help="machine-readable output")
 
 
+COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Core workflow", ("init", "status", "prepare", "execute", "check", "submit")),
+    ("Authoring & figures", ("research", "model", "solve", "paper", "figure", "authoring")),
+    ("Verification, review & freeze", ("validate", "review", "freeze", "reproduce", "ai")),
+    ("Checkpoints, branching & comparison", ("checkpoint", "mode", "fork", "diff", "compare", "bench")),
+    ("Inspection, diagnostics & compatibility", ("context", "questions", "precedents", "profile", "doctor", "setup", "migrate", "agents", "run")),
+)
+
+
+class _GroupedSubcommandHelpFormatter(argparse.HelpFormatter):
+    """Render top-level subcommands in labeled workflow groups while keeping one subparser."""
+
+    def _format_action(self, action: argparse.Action) -> str:
+        if isinstance(action, argparse._SubParsersAction):
+            help_by_name = {
+                subaction.dest: subaction.help or ""
+                for subaction in action._get_subactions()
+            }
+            width = max((len(name) for name in help_by_name), default=0) + 2
+            indent = " " * self._current_indent
+            seen: set[str] = set()
+            lines: list[str] = []
+            for group_title, command_names in COMMAND_GROUPS:
+                present = [name for name in command_names if name in help_by_name]
+                if not present:
+                    continue
+                if lines:
+                    lines.append("")
+                lines.append(f"{indent}{group_title}:")
+                for name in present:
+                    seen.add(name)
+                    lines.append(f"{indent}  {name:<{width}}{help_by_name[name]}".rstrip())
+            remaining = [name for name in help_by_name if name not in seen]
+            if remaining:
+                if lines:
+                    lines.append("")
+                lines.append(f"{indent}Other commands:")
+                for name in remaining:
+                    lines.append(f"{indent}  {name:<{width}}{help_by_name[name]}".rstrip())
+            return "\n".join(lines) + "\n"
+        return super()._format_action(action)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="harness", description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(
+        prog="harness",
+        description=__doc__,
+        formatter_class=_GroupedSubcommandHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command", required=True, title="commands", metavar="COMMAND")
 
     init = sub.add_parser("init", help="create a new v2 project")
     _add_common(init)
     init.add_argument("--competition", required=True, help="competition seed name or YAML path")
     init.add_argument("--preset", choices=PRESETS, default="research")
+    init.add_argument("--starter", choices=STARTER_TEMPLATES, default=None, help="scaffold an offline runnable starter template")
     init.add_argument("--override", action="append", default=[])
     init.add_argument("--force", action="store_true")
     init.set_defaults(handler=_init)
@@ -1184,6 +1269,7 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="read-only factual status")
     _add_common(status)
     status.add_argument("--manifest", default=None)
+    status.add_argument("--all", action="store_true", help="show all failure items without truncation")
     status.set_defaults(handler=lambda args: _status(args))
 
     checkpoint = sub.add_parser("checkpoint", help="name a coherent run state so a branch can be forked from it")
@@ -1618,7 +1704,8 @@ def _status(args: argparse.Namespace) -> int:
     root = _project(args)
     manifest = _manifest_path(root, args.manifest)
     view = read_api.get_state(root, manifest_path=manifest)
-    print(json.dumps(view.payload, ensure_ascii=False) if args.json else harness_status._human(view.payload))
+    show_all = bool(getattr(args, "all", False))
+    print(json.dumps(view.payload, ensure_ascii=False) if args.json else harness_status._human(view.payload, show_all=show_all))
     return view.exit_code
 
 
