@@ -38,14 +38,14 @@ from redaction import redact_text  # noqa: E402
 from v2_gate_runtime import _v2_dag_nodes, _v2_role_entries, _v2_role_path  # noqa: E402
 from qa.tex_source import load_tex_source  # noqa: E402
 try:  # Package import in tests versus direct script execution.
-    from qa.review_evidence import (  # type: ignore  # noqa: E402
+    from qa.review_evidence import (  # type: ignore
         REVIEW_DIR, REVIEW_MODE_LEVEL, evaluate_w2_review, required_perspectives,
         review_freshness, summarize_review, validate_bundle_boundary,
         validate_execution_binding, validate_review_report,
         _reverse_outline_excerpt, _writing_spine_excerpt,
     )
 except ModuleNotFoundError:  # pragma: no cover - direct CLI path
-    from review_evidence import (  # type: ignore  # noqa: E402
+    from review_evidence import (  # type: ignore
         REVIEW_DIR, REVIEW_MODE_LEVEL, evaluate_w2_review, required_perspectives,
         review_freshness, summarize_review, validate_bundle_boundary,
         validate_execution_binding, validate_review_report,

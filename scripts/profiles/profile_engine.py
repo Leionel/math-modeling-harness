@@ -28,9 +28,9 @@ SCHEMA_PATH = ROOT / "schemas" / "competition_profile.schema.json"
 # module.  The import is local-path friendly because existing tests add
 # scripts/profiles directly to sys.path.
 try:  # direct script/test import
-    from capabilities import ResolvedCapabilities, resolve_profile  # type: ignore  # noqa: E402
+    from capabilities import ResolvedCapabilities, resolve_profile  # type: ignore
 except ImportError:  # namespace-package import (scripts.profiles.profile_engine)
-    from .capabilities import ResolvedCapabilities, resolve_profile  # type: ignore  # noqa: E402
+    from .capabilities import ResolvedCapabilities, resolve_profile  # type: ignore
 
 
 def deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:

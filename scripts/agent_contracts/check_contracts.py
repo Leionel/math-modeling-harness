@@ -19,8 +19,8 @@ from typing import Any, Mapping
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent_contracts import policy as policy_module  # noqa: E402
-from agent_contracts.contract import (  # noqa: E402
+from agent_contracts import policy as policy_module
+from agent_contracts.contract import (
     AGENT_CONTRACTS_DIR,
     AGENT_CONTRACT_SCHEMA,
     FORBIDDEN_ACTION_FABRICATION,

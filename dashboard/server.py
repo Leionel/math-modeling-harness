@@ -251,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, payload: dict[str, Any]) -> None:
         self._send(code, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"), "application/json; charset=utf-8")
 
-    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler protocol
+    def do_GET(self) -> None:
         route = urlsplit(self.path)
         if route.path == "/api/figure":
             try:
@@ -346,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": f"no route {self.path}"})
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler protocol
+    def do_POST(self) -> None:
         self._json(405, {
             "error": "the console is read-only by design",
             "why": (

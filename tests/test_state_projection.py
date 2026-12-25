@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from mcp_tools.state import get_run_state  # noqa: E402
-from harness_status import _next_action  # noqa: E402
+from mcp_tools.state import get_run_state
+from harness_status import _next_action
 
 
 class StateProjectionTest(unittest.TestCase):
