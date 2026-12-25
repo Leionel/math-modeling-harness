@@ -19,6 +19,7 @@
         --amber: #91620c;
         --amber-bg: #fffbeb;
         --amber-border: #fde68a;
+        --amber-line: #e9c983;
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
@@ -34,6 +35,7 @@
         --amber: #e7bf69;
         --amber-bg: #312814;
         --amber-border: #665022;
+        --amber-line: #6d5524;
       }
       * {
         box-sizing: border-box;
@@ -64,7 +66,7 @@
         background: var(--soft);
       }
       button:disabled {
-        opacity: 0.6;
+        opacity: 0.55;
         cursor: not-allowed;
       }
       button:disabled:hover {
@@ -401,6 +403,78 @@
         padding: 16px;
         margin-bottom: 20px;
         overflow-wrap: anywhere;
+      }
+      .warning-banner {
+        background: var(--panel);
+        border: 1px solid var(--amber-line);
+        border-left: 4px solid var(--amber);
+        border-radius: 14px;
+        padding: 14px 18px;
+        margin-bottom: 22px;
+        box-shadow: 0 5px 20px #102a4305;
+      }
+      .warning-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .warning-head h2 {
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .warning-toggle {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        padding: 3px 6px;
+        font-size: 12px;
+        font-weight: 500;
+        flex-shrink: 0;
+      }
+      .warning-toggle:hover {
+        color: var(--ink);
+        background: var(--soft);
+      }
+      .warning-list {
+        margin-top: 10px;
+        display: grid;
+        gap: 6px;
+      }
+      .warning-list[hidden] {
+        display: none;
+      }
+      .warning-item {
+        font-size: 12.5px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .warning-item code {
+        background: var(--soft);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .warning-note {
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .error-state {
+        border-left-color: var(--red);
+      }
+      .figure-unavailable {
+        padding: 18px;
+        border: 1px dashed var(--line);
+        border-radius: 10px;
+        background: var(--soft);
+        text-align: center;
+        color: var(--muted);
+        margin: 10px 0;
+      }
+      .figure-unavailable strong {
+        display: block;
+        color: var(--ink);
+        margin-bottom: 6px;
       }
       details {
         margin-top: 24px;
@@ -754,6 +828,7 @@
         <div class="workspace">
           <main class="main">
             <div id="error" role="alert"></div>
+            <div id="warnings"></div>
             <div id="content"></div>
             <div id="preview-region"></div>
             <div id="notice" role="status"></div>
@@ -790,6 +865,7 @@
         busy = false,
         lastFetch = null,
         transportError = "",
+        warningsExpanded = true,
         previewBlob = null,
         composing = false,
         mountedView = null,
@@ -884,6 +960,7 @@
           URL.revokeObjectURL(previewBlob);
           previewBlob = null;
         }
+        if (typeof revokeFigureBlobs === "function") revokeFigureBlobs();
         activePreview = null;
       }
       async function readErrorMessage(response) {
@@ -910,6 +987,7 @@
         } catch {}
         return raw.length > 240 ? raw.slice(0, 240) + "…" : raw;
       }
+      const readResponseError = readErrorMessage;
       function selectionExists() {
         if (!selection || !data) return false;
         if (selection.kind === "issue")
@@ -1002,10 +1080,15 @@
         const conn = $("connection");
         if (transportError) {
           conn.dataset.state = "error";
-          conn.textContent = tr(
-            "连接失败，显示上次快照",
-            "Connection failed; previous snapshot",
-          );
+          conn.textContent = data
+            ? tr(
+                "连接失败，显示上次快照",
+                "Connection failed; previous snapshot",
+              )
+            : tr(
+                "连接失败，未加载快照",
+                "Connection failed; no snapshot loaded",
+              );
         } else if (paused) {
           conn.dataset.state = "paused";
           conn.textContent = tr("已暂停", "Paused");
@@ -1041,14 +1124,69 @@
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
       }
+      function warningBanner() {
+        const items = data?.warnings || [];
+        if (!items.length) return "";
+        const scopeLabels = {
+          reviews: tr("评审", "Reviews"),
+          receipts: tr("回执", "Receipts"),
+          manifest: tr("清单", "Manifest"),
+          sources: tr("源文件", "Sources"),
+        };
+        const heading =
+          lang === "zh"
+            ? `${items.length} 个项目文件无法解析`
+            : `${items.length} project ${items.length === 1 ? "file" : "files"} could not be parsed`;
+        const rows = items
+          .map((w) => {
+            const scope =
+              w.scope && scopeLabels[w.scope]
+                ? ` (${lang === "zh" ? "已从" + scopeLabels[w.scope] + "中跳过" : "skipped from " + scopeLabels[w.scope]})`
+                : "";
+            return `<p class="warning-item"><code>${esc(w.path)}</code>: ${esc(w.error)}${esc(scope)}</p>`;
+          })
+          .join("");
+        return `<section class="warning-banner" id="parse-warning-banner" aria-label="${esc(heading)}"><div class="warning-head"><h2>${esc(heading)}</h2><button type="button" class="warning-toggle" id="toggle-warning-details" aria-controls="warning-banner-details" aria-expanded="${warningsExpanded}">${warningsExpanded ? tr("收起详情", "Hide details") : tr("展开详情", "Show details")}</button></div><div class="warning-list" id="warning-banner-details"${warningsExpanded ? "" : " hidden"}>${rows}<p class="warning-note">${tr("正常记录仍可查看。请在本地修复损坏文件后点击刷新。", "Healthy records remain visible. Fix broken files locally and click Refresh.")}</p></div></section>`;
+      }
+      function renderWarnings() {
+        const host = $("warnings");
+        if (!host) return;
+        const bannerHtml = warningBanner();
+        host.innerHTML = bannerHtml;
+        if (bannerHtml) {
+          const toggleBtn = $("toggle-warning-details");
+          const detailsEl = $("warning-banner-details");
+          if (toggleBtn && detailsEl) {
+            toggleBtn.onclick = () => {
+              warningsExpanded = !warningsExpanded;
+              toggleBtn.setAttribute("aria-expanded", String(warningsExpanded));
+              detailsEl.hidden = !warningsExpanded;
+              toggleBtn.textContent = warningsExpanded
+                ? tr("收起详情", "Hide details")
+                : tr("展开详情", "Show details");
+            };
+          }
+        }
+      }
       function renderErrors() {
-        let html = transportError
-          ? `<div class="error-banner">${esc(transportError)}</div>`
+        const transportBanner = transportError
+          ? tr("快照请求失败：", "Snapshot request failed: ") + transportError
+          : "";
+        let html = transportBanner
+          ? `<div class="error-banner">${esc(transportBanner)}</div>`
           : "";
         if (data?.status_errors?.length)
           html += `<div class="error-banner">${esc(word(data.gate_status))}<br>${data.status_errors.map(esc).join("<br>")}</div>`;
-        if (data?.source_errors?.length)
-          html += `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${data.source_errors.map(esc).join("<br>")}</div>`;
+        const uncoveredSourceErrors = (data?.source_errors || []).filter(
+          (err) =>
+            !(data?.warnings || []).some(
+              (w) =>
+                err === `${w.path}: ${w.error}` ||
+                err.startsWith(`${w.path}: `),
+            ),
+        );
+        if (uncoveredSourceErrors.length)
+          html += `<div class="error-banner">${tr("源文件目录读取失败：", "Source catalog failed: ")}${uncoveredSourceErrors.map(esc).join("<br>")}</div>`;
         if (data?.figure_errors?.length)
           html += `<div class="error-banner">${tr("图册读取失败：", "Figure catalog failed: ")}${data.figure_errors.map(esc).join("<br>")}</div>`;
         $("error").innerHTML = html;
@@ -1143,8 +1281,17 @@
       function renderMain() {
         if (!data) {
           mountedView = null;
-          $("content").innerHTML =
-            `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
+          if (transportError) {
+            const transportBanner =
+              tr("快照请求失败：", "Snapshot request failed: ") +
+              transportError;
+            $("content").innerHTML =
+              `<section class="action error-state"><h2>${tr("无法加载项目快照", "Unable to load project snapshot")}</h2><p>${esc(transportBanner)}</p><div class="tools"><button type="button" class="primary" id="retry-snapshot">${tr("重试", "Retry")}</button></div></section>`;
+            $("retry-snapshot").onclick = refresh;
+          } else {
+            $("content").innerHTML =
+              `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
+          }
           return;
         }
         const blocked = String(data.first_blocked_gate || "").toUpperCase();
@@ -1267,6 +1414,7 @@
       function render() {
         renderChrome();
         renderErrors();
+        renderWarnings();
         renderMain();
         renderInspector();
         renderPreview();
@@ -1310,7 +1458,9 @@
       function renderInspector() {
         const inspectorEl = $("inspector");
         if (!data) {
-          inspectorEl.innerHTML = "";
+          inspectorEl.innerHTML = transportError
+            ? `<h2>${tr("工作详情", "Work details")}</h2><p class="muted">${tr("尚未加载快照。恢复服务后点击重试。", "No snapshot loaded yet. Retry once the server is available.")}</p>`
+            : "";
           return;
         }
         const selected = effectiveSelection();
@@ -1358,6 +1508,10 @@
           );
           if (a) {
             title = tr("成果详情", "Artifact details");
+            const produced =
+              a.exists !== false &&
+              a.freshness !== "not_run" &&
+              a.freshness !== "missing";
             body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
               (a.dependencies || [])
                 .map((id) => {
@@ -1371,7 +1525,15 @@
                   );
                 })
                 .join("") || tr("没有已登记依赖", "No registered dependencies")
-            }</dd></dl><div class="links"><a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a></div><p class="small muted">${tr("尚未生成的文件返回 404。", "Missing files return 404.")}</p><details><summary>${tr("机器记录", "Machine record")}</summary><pre>${esc(JSON.stringify(a, null, 2))}</pre></details>`;
+            }</dd></dl><div class="links">${
+              produced
+                ? `<a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a>`
+                : `<button type="button" disabled>${tr("下载文件", "Download file")}</button>`
+            }</div><p class="small muted">${
+              produced
+                ? tr("只读下载已登记文件。", "Read-only download of the registered file.")
+                : tr("该产物尚未生成，暂不可下载。", "Not produced yet; download unavailable.")
+            }</p><details><summary>${tr("机器记录", "Machine record")}</summary><pre>${esc(JSON.stringify(a, null, 2))}</pre></details>`;
           }
         } else if (selected) {
           const r =
@@ -1473,8 +1635,11 @@
         const selected = effectiveSelection();
         if (selected?.kind === "figure") {
           const figure = inspectFigure(selected.id);
+          if (typeof revokeFigureBlobs === "function") revokeFigureBlobs();
           region.dataset.previewId = `figure:${selected.id}`;
           region.innerHTML = figure.preview || "";
+          if (typeof hydrateFigurePreview === "function")
+            hydrateFigurePreview(region, selected.id);
           return;
         }
         if (selected?.kind === "artifact") {
@@ -1579,6 +1744,7 @@
             return;
           }
         }
+        if (typeof revokeFigureBlobs === "function") revokeFigureBlobs();
         region.innerHTML = "";
         delete region.dataset.previewId;
       }
@@ -1730,10 +1896,14 @@
           }
           render();
         } catch (e) {
-          transportError =
-            tr("快照请求失败：", "Snapshot request failed: ") + e.message;
+          transportError = e.message;
           renderChrome();
           renderErrors();
+          if (!data) {
+            renderWarnings();
+            renderMain();
+            renderInspector();
+          }
         } finally {
           busy = false;
           renderChrome();
