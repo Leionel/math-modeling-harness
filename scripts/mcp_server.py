@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 if __package__:
-    from .redaction import redact_text
+    from .redaction import redact_text, redact_value
 else:
-    from redaction import redact_text
+    from redaction import redact_text, redact_value
 
 HARNESS_REPO = Path(__file__).resolve().parent.parent
 HARNESS_CLI = HARNESS_REPO / "scripts" / "harness.py"
@@ -374,8 +374,9 @@ def call_tool(
     if name in mcp_tools.COMPUTED_TOOLS:
         ctx = {**MODULE_CTX, "env": dict(os.environ if env is None else env)}
         payload = mcp_tools.COMPUTED_TOOLS[name]["handler"](project_root, arguments, ctx)
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        return {"content": [{"type": "text", "text": redact_text(text)}], "structuredContent": payload}
+        redacted_payload = redact_value(payload)
+        text = json.dumps(redacted_payload, ensure_ascii=False, indent=2)
+        return {"content": [{"type": "text", "text": redact_text(text)}], "structuredContent": redacted_payload}
     try:
         argv = build_argv(name, arguments, project_root)
         exit_code, stdout, stderr = run_harness(argv, project_root)
@@ -449,7 +450,7 @@ class StdioSession:
             return self._error_envelope(str(exc))
 
     def _error_envelope(self, reason: str) -> dict[str, Any]:
-        return {"content": [{"type": "text", "text": reason}], "isError": True}
+        return {"content": [{"type": "text", "text": redact_text(reason)}], "isError": True}
 
     def _result(self, identifier: Any, result: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": identifier, "result": result}

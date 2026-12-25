@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "scripts" / "mcp_server.py"
@@ -351,6 +352,53 @@ class ProtocolEndToEndTest(unittest.TestCase):
         finally:
             client.close()
 
+    def test_verify_artifact_redacts_tokens_in_text_and_structured_content(self) -> None:
+        marker = "sk-000000000000000000000000"
+        profile_path = self.project / "competition_profile.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        profile["status"] = marker
+        profile_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+
+        dag = json.loads((self.project / "artifact_dag.json").read_text(encoding="utf-8"))
+        artifact_id = next(
+            node["artifact_id"] for node in dag["nodes"] if node.get("role") == "competition_profile"
+        )
+
+        client = ServerClient([self.root])
+        try:
+            client.initialize()
+            result = self.call(
+                client,
+                "verify_artifact",
+                {"project_root": str(self.project), "artifact_id": artifact_id},
+            )
+            self.assertNotIn("isError", result)
+            content_text = result["content"][0]["text"]
+            structured_json = json.dumps(result["structuredContent"], ensure_ascii=False)
+            self.assertNotIn(marker, content_text)
+            self.assertIn("[REDACTED_TOKEN]", content_text)
+            self.assertNotIn(marker, structured_json)
+            self.assertIn("[REDACTED_TOKEN]", structured_json)
+        finally:
+            client.close()
+
+    def test_error_envelope_redacts_tokens_in_rejected_arguments(self) -> None:
+        marker = "sk-000000000000000000000000"
+        client = ServerClient([self.project])
+        try:
+            client.initialize()
+            result = self.call(
+                client,
+                "doctor",
+                {"project_root": str(self.root.parent / marker)},
+            )
+            self.assertTrue(result.get("isError"))
+            error_text = result["content"][0]["text"]
+            self.assertNotIn(marker, error_text)
+            self.assertIn("[REDACTED_TOKEN]", error_text)
+        finally:
+            client.close()
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -440,3 +488,43 @@ class ComputedToolTest(unittest.TestCase):
     def test_a_disallowed_root_is_denied_before_any_handler_runs(self) -> None:
         with self.assertRaises(mcp_server.ToolCallError):
             mcp_server.call_tool("get_run_state", {"project_root": str(self.root)}, {"MATH_HARNESS_ALLOWED_ROOTS": ""})
+
+    def test_list_artifacts_redacts_tokens_in_text_and_structured_content(self) -> None:
+        marker = "sk-000000000000000000000000"
+        dag_path = self.root / "artifact_dag.json"
+        dag = json.loads(dag_path.read_text(encoding="utf-8"))
+        dag["nodes"][0]["producer_id"] = f"producer-{marker}"
+        dag_path.write_text(json.dumps(dag, indent=2), encoding="utf-8")
+
+        result = mcp_server.call_tool("list_artifacts", {"project_root": str(self.root)}, self.env)
+        self.assertNotIn("isError", result)
+        content_text = result["content"][0]["text"]
+        structured_json = json.dumps(result["structuredContent"], ensure_ascii=False)
+        self.assertNotIn(marker, content_text)
+        self.assertIn("[REDACTED_TOKEN]", content_text)
+        self.assertNotIn(marker, structured_json)
+        self.assertIn("[REDACTED_TOKEN]", structured_json)
+
+    def test_computed_tool_redacts_sensitive_keys_in_text_and_structured_content(self) -> None:
+        marker = "sk-000000000000000000000000"
+
+        def _fake_handler(_root: Path, _arguments: dict, _ctx: dict) -> dict:
+            return {
+                "api_key": "short",
+                "nested": {"secret": "top", "diagnostic": f"token={marker}"},
+                "ok": True,
+            }
+
+        with mock.patch.dict(mcp_server.mcp_tools.COMPUTED_TOOLS["list_artifacts"], {"handler": _fake_handler}):
+            result = mcp_server.call_tool("list_artifacts", {"project_root": str(self.root)}, self.env)
+
+        self.assertNotIn("isError", result)
+        structured = result["structuredContent"]
+        content_text = result["content"][0]["text"]
+        self.assertEqual(structured["api_key"], "[REDACTED]")
+        self.assertEqual(structured["nested"]["secret"], "[REDACTED]")
+        self.assertEqual(structured["nested"]["diagnostic"], "token=[REDACTED_TOKEN]")
+        self.assertTrue(structured["ok"])
+        self.assertEqual(json.loads(content_text), structured)
+        self.assertNotIn("short", content_text)
+        self.assertNotIn(marker, content_text)
