@@ -689,6 +689,245 @@
         background: var(--soft);
         margin: 18px 0;
       }
+      select {
+        font: inherit;
+        background: var(--panel);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 7px 10px;
+      }
+      select:focus-visible,
+      .dag-node:focus-visible {
+        outline: 3px solid var(--blue);
+        outline-offset: 2px;
+      }
+      .segmented {
+        display: inline-flex;
+        padding: 3px;
+        border-radius: 9px;
+        background: var(--soft);
+        border: 1px solid var(--line);
+        gap: 2px;
+        flex-shrink: 0;
+      }
+      .segmented button {
+        border: 0;
+        background: transparent;
+        padding: 5px 12px;
+        border-radius: 6px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .segmented button[aria-pressed="true"] {
+        background: var(--panel);
+        color: var(--ink);
+        font-weight: 600;
+        box-shadow: 0 1px 2px #102a4314;
+      }
+      .dag-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      .dag-toolbar input {
+        flex: 1 1 200px;
+        min-width: 0;
+        background: var(--panel);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 8px 12px;
+      }
+      .dag-card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 16px;
+        overflow-x: auto;
+        box-shadow: 0 5px 20px #102a4305;
+      }
+      .dag-svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        user-select: none;
+      }
+      .dag-node {
+        cursor: pointer;
+        transition: opacity 0.15s;
+      }
+      .dag-node.dimmed {
+        opacity: 0.42;
+      }
+      .dag-legend {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-top: 12px;
+        padding: 0 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .dag-legend-items {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 16px;
+      }
+      .dag-legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .dot.current {
+        background: var(--green);
+      }
+      .dot.stale {
+        background: var(--red);
+      }
+      .dot.not_run {
+        background: var(--muted);
+      }
+      .impact-swatch {
+        width: 16px;
+        height: 2px;
+        background: var(--red);
+        display: inline-block;
+      }
+      .quiet-link {
+        background: transparent;
+        border: 0;
+        padding: 0;
+        color: var(--muted);
+        font-size: 12px;
+        text-decoration: none;
+      }
+      .quiet-link:hover {
+        background: transparent;
+        color: var(--ink);
+        text-decoration: underline;
+      }
+      .inspector-list {
+        display: grid;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .inspector-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: var(--soft);
+        font-size: 12px;
+      }
+      .inspector-item.downstream {
+        border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+        background: color-mix(in srgb, var(--red) 7%, var(--panel));
+      }
+      .inspector-item code {
+        font-size: 11px;
+        color: var(--ink);
+      }
+      .compare-bar {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+        padding: 14px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--panel);
+      }
+      .compare-bar label {
+        display: grid;
+        gap: 5px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .compare-bar select {
+        width: 100%;
+        min-width: 0;
+      }
+      .diff-panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        overflow: hidden;
+        margin-bottom: 18px;
+        box-shadow: 0 5px 20px #102a4305;
+      }
+      .diff-panel h3 {
+        margin: 0;
+        padding: 12px 16px;
+        font-size: 13px;
+        background: var(--soft);
+        border-bottom: 1px solid var(--line);
+      }
+      .diff-scroll {
+        overflow-x: auto;
+      }
+      .diff-table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        font-size: 12px;
+      }
+      .diff-table th,
+      .diff-table td {
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+        overflow-wrap: anywhere;
+      }
+      .diff-table th {
+        color: var(--muted);
+        font-weight: 600;
+        background: var(--soft);
+      }
+      .diff-table tr:last-child td {
+        border-bottom: 0;
+      }
+      .diff-table tr.is-changed {
+        background: color-mix(in srgb, var(--amber) 11%, var(--panel));
+      }
+      .diff-badge {
+        display: inline-block;
+        white-space: nowrap;
+        padding: 2px 7px;
+        border-radius: 5px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--soft);
+        color: var(--muted);
+      }
+      .diff-badge.changed {
+        background: color-mix(in srgb, var(--red) 14%, var(--panel));
+        color: var(--red);
+      }
+      .diff-badge.added {
+        background: color-mix(in srgb, var(--green) 14%, var(--panel));
+        color: var(--green);
+      }
+      .diff-badge.removed {
+        background: color-mix(in srgb, var(--amber) 18%, var(--panel));
+        color: var(--amber);
+      }
       @media (prefers-reduced-motion: reduce) {
         button {
           transition: none;
@@ -767,6 +1006,9 @@
         .atlas {
           grid-template-columns: minmax(0, 1fr);
         }
+        .compare-bar {
+          grid-template-columns: minmax(0, 1fr);
+        }
         .inspector {
           padding: 18px;
         }
@@ -829,7 +1071,11 @@
         lastFetch = null,
         transportError = "",
         warningsExpanded = true,
-        previewBlob = null;
+        previewBlob = null,
+        deliverablesMode = "list",
+        runsCompareMode = false,
+        compareReceiptA = "",
+        compareReceiptB = "";
       async function readResponseError(res) {
         const text = await res.text();
         if (text) {
@@ -978,6 +1224,446 @@
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
       }
+      function artifactMaps(arts) {
+        const byId = new Map();
+        const depsById = new Map();
+        const dependentsById = new Map();
+        for (const a of arts || []) {
+          if (!a?.artifact_id) continue;
+          byId.set(a.artifact_id, a);
+          depsById.set(a.artifact_id, [...(a.dependencies || [])]);
+          if (!dependentsById.has(a.artifact_id))
+            dependentsById.set(a.artifact_id, new Set());
+        }
+        for (const a of arts || []) {
+          if (!a?.artifact_id) continue;
+          for (const dep of a.dependencies || []) {
+            if (!dependentsById.has(dep)) dependentsById.set(dep, new Set());
+            dependentsById.get(dep).add(a.artifact_id);
+          }
+          for (const child of a.dependents || []) {
+            if (!dependentsById.has(a.artifact_id))
+              dependentsById.set(a.artifact_id, new Set());
+            dependentsById.get(a.artifact_id).add(child);
+          }
+        }
+        return { byId, depsById, dependentsById };
+      }
+      function downstreamClosure(startId, arts) {
+        const { dependentsById } = artifactMaps(arts);
+        const visited = new Set([startId]);
+        const stack = [startId];
+        const result = [];
+        while (stack.length) {
+          const cur = stack.pop();
+          for (const next of [...(dependentsById.get(cur) || [])].sort()) {
+            if (!visited.has(next)) {
+              visited.add(next);
+              result.push(next);
+              stack.push(next);
+            }
+          }
+        }
+        return result.sort();
+      }
+      function upstreamClosure(startId, arts) {
+        const { depsById, byId } = artifactMaps(arts);
+        const visited = new Set([startId]);
+        const stack = [startId];
+        const result = [];
+        while (stack.length) {
+          const cur = stack.pop();
+          for (const dep of [...(depsById.get(cur) || [])].sort()) {
+            if (byId.has(dep) && !visited.has(dep)) {
+              visited.add(dep);
+              result.push(dep);
+              stack.push(dep);
+            }
+          }
+        }
+        return result.sort();
+      }
+      function computeDagLayout(arts) {
+        const ids = new Set(arts.map((a) => a.artifact_id));
+        const remaining = new Map();
+        for (const a of arts) {
+          const deps = new Set(
+            (a.dependencies || []).filter((d) => ids.has(d)),
+          );
+          remaining.set(a.artifact_id, deps);
+        }
+        const layers = [];
+        while (remaining.size) {
+          const ready = [...remaining.entries()]
+            .filter(([, deps]) => deps.size === 0)
+            .map(([id]) => id)
+            .sort();
+          if (!ready.length) break;
+          layers.push(ready);
+          for (const id of ready) remaining.delete(id);
+          for (const deps of remaining.values()) {
+            for (const id of ready) deps.delete(id);
+          }
+        }
+        const cycleNodes = [...remaining.keys()].sort();
+        if (cycleNodes.length) layers.push(cycleNodes);
+        const nodeW = 210,
+          nodeH = 76,
+          colGap = 76,
+          rowGap = 28,
+          padX = 20,
+          padY = 24;
+        const maxRows = Math.max(1, ...layers.map((l) => l.length));
+        const totalH = Math.max(
+          220,
+          padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap,
+        );
+        const totalW = Math.max(
+          520,
+          padX * 2 +
+            layers.length * nodeW +
+            Math.max(0, layers.length - 1) * colGap,
+        );
+        const positions = new Map();
+        layers.forEach((layer, colIdx) => {
+          const colH =
+            layer.length * nodeH + Math.max(0, layer.length - 1) * rowGap;
+          const startY = Math.round((totalH - colH) / 2);
+          layer.forEach((id, rowIdx) => {
+            positions.set(id, {
+              x: padX + colIdx * (nodeW + colGap),
+              y: startY + rowIdx * (nodeH + rowGap),
+            });
+          });
+        });
+        return { layers, cycleNodes, positions, nodeW, nodeH, totalW, totalH };
+      }
+      function buildMermaidText(arts) {
+        const lines = ["flowchart LR"];
+        if (!arts.length) {
+          lines.push('  empty["Artifact DAG is empty"]');
+          return lines.join("\n");
+        }
+        const idMap = new Map();
+        const used = new Set();
+        const safeId = (raw) => {
+          let base = String(raw).replace(/[^A-Za-z0-9_]/g, "_");
+          if (!base || /^[0-9]/.test(base)) base = "n_" + base;
+          let candidate = base,
+            idx = 1;
+          while (used.has(candidate)) candidate = `${base}_${++idx}`;
+          used.add(candidate);
+          return candidate;
+        };
+        for (const a of arts) {
+          const mid = safeId(a.artifact_id);
+          idMap.set(a.artifact_id, mid);
+          const label = `${a.artifact_id}<br/>${a.path || ""}<br/>[${a.freshness || "unknown"}]`.replace(
+            /"/g,
+            "'",
+          );
+          lines.push(`  ${mid}["${label}"]`);
+        }
+        for (const a of arts) {
+          const dst = idMap.get(a.artifact_id);
+          for (const dep of a.dependencies || []) {
+            const src = idMap.get(dep);
+            if (src && dst) lines.push(`  ${src} --> ${dst}`);
+          }
+        }
+        lines.push(
+          "  classDef current fill:#f0fdf4,stroke:#16a34a,color:#14532d;",
+        );
+        lines.push(
+          "  classDef stale fill:#fef2f2,stroke:#dc2626,color:#7f1d1d;",
+        );
+        lines.push(
+          "  classDef not_run fill:#f8fafc,stroke:#94a3b8,color:#334155;",
+        );
+        for (const a of arts) {
+          const mid = idMap.get(a.artifact_id);
+          if (["current", "stale", "not_run"].includes(a.freshness))
+            lines.push(`  class ${mid} ${a.freshness};`);
+        }
+        return lines.join("\n");
+      }
+      function truncateText(text, maxLen) {
+        const s = String(text ?? "");
+        return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
+      }
+      function renderDagView(visible, allArts) {
+        if (!allArts.length) {
+          return `<div class="empty">${tr("产物依赖图为空（尚未登记产物）。请先执行建模或求解步骤并登记产物。", "Artifact DAG is empty (no registered artifacts). Run modeling or solve steps to populate the graph.")}</div>`;
+        }
+        if (!visible.length) {
+          return `<div class="empty">${tr("没有匹配当前搜索条件的产物节点。", "No artifact nodes match the current search filter.")}</div>`;
+        }
+        const { cycleNodes, positions, nodeW, nodeH, totalW, totalH } =
+          computeDagLayout(visible);
+        const byId = new Map(visible.map((a) => [a.artifact_id, a]));
+        const selectedId =
+          selection?.kind === "artifact" && byId.has(selection.id)
+            ? selection.id
+            : null;
+        const upstreamSet = selectedId
+          ? new Set(upstreamClosure(selectedId, allArts))
+          : new Set();
+        const downstreamSet = selectedId
+          ? new Set(downstreamClosure(selectedId, allArts))
+          : new Set();
+        const relatedSet = selectedId
+          ? new Set([selectedId, ...upstreamSet, ...downstreamSet])
+          : null;
+        const cycleSet = new Set(cycleNodes);
+        const isDark =
+          document.documentElement.dataset.theme === "dark";
+        const colors = {
+          cardFill: isDark ? "#1b222d" : "#ffffff",
+          cardBorder: isDark ? "#354151" : "#dce6ee",
+          selectedFill: isDark ? "#203044" : "#f4f9fd",
+          selectedBorder: isDark ? "#8bb3ff" : "#1c658c",
+          downstreamFill: isDark ? "#342026" : "#fff7f7",
+          downstreamBorder: isDark ? "#ff9393" : "#e57373",
+          upstreamBorder: isDark ? "#8bb3ff" : "#5694b8",
+          ink: isDark ? "#e7ecf5" : "#102a43",
+          muted: isDark ? "#a7b3c5" : "#587084",
+          green: isDark ? "#6bd5a1" : "#17734d",
+          red: isDark ? "#ff9393" : "#b73737",
+          slate: isDark ? "#64748b" : "#94a3b8",
+        };
+        const edgesSvg = [];
+        for (const a of visible) {
+          const dstPos = positions.get(a.artifact_id);
+          if (!dstPos) continue;
+          for (const dep of a.dependencies || []) {
+            const srcPos = positions.get(dep);
+            if (!srcPos) continue;
+            const x1 = srcPos.x + nodeW;
+            const y1 = srcPos.y + nodeH / 2;
+            const x2 = dstPos.x;
+            const y2 = dstPos.y + nodeH / 2;
+            const isImpact =
+              selectedId &&
+              (dep === selectedId || downstreamSet.has(dep)) &&
+              downstreamSet.has(a.artifact_id);
+            const isUpstreamEdge =
+              selectedId &&
+              upstreamSet.has(dep) &&
+              (a.artifact_id === selectedId || upstreamSet.has(a.artifact_id));
+            const isCycleEdge =
+              cycleSet.has(dep) && cycleSet.has(a.artifact_id);
+            const stroke =
+              isImpact || isCycleEdge
+                ? colors.red
+                : isUpstreamEdge
+                  ? colors.upstreamBorder
+                  : colors.slate;
+            const width = isImpact ? 2.25 : isUpstreamEdge ? 2 : 1.5;
+            const marker =
+              isImpact || isCycleEdge
+                ? "url(#arrow-impact)"
+                : isUpstreamEdge
+                  ? "url(#arrow-upstream)"
+                  : "url(#arrow-slate)";
+            const dash =
+              (isImpact && a.freshness === "not_run") || isCycleEdge
+                ? ' stroke-dasharray="5 3"'
+                : "";
+            const opacity =
+              relatedSet && !isImpact && !isUpstreamEdge ? 0.32 : 1;
+            let d;
+            if (x2 >= x1) {
+              const mx = Math.round((x1 + x2) / 2);
+              d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2 - 2} ${y2}`;
+            } else {
+              const loopY = Math.min(y1, y2) - 36;
+              d = `M ${x1} ${y1} C ${x1 + 36} ${loopY}, ${x2 - 36} ${loopY}, ${x2 - 2} ${y2}`;
+            }
+            edgesSvg.push(
+              `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}"${dash} opacity="${opacity}" marker-end="${marker}"></path>`,
+            );
+          }
+        }
+        const nodesSvg = visible
+          .map((a) => {
+            const pos = positions.get(a.artifact_id);
+            if (!pos) return "";
+            const isSelected = a.artifact_id === selectedId;
+            const isDownstream = downstreamSet.has(a.artifact_id);
+            const isUpstream = upstreamSet.has(a.artifact_id);
+            const isCycle = cycleSet.has(a.artifact_id);
+            const dimmed = relatedSet && !relatedSet.has(a.artifact_id);
+            const fill = isSelected
+              ? colors.selectedFill
+              : isDownstream || isCycle
+                ? colors.downstreamFill
+                : colors.cardFill;
+            const stroke = isSelected
+              ? colors.selectedBorder
+              : isDownstream || isCycle
+                ? colors.downstreamBorder
+                : isUpstream
+                  ? colors.upstreamBorder
+                  : colors.cardBorder;
+            const sw = isSelected ? 2 : 1.5;
+            const dotColor =
+              a.freshness === "current"
+                ? colors.green
+                : a.freshness === "stale"
+                  ? colors.red
+                  : colors.muted;
+            const ring = isSelected
+              ? `<rect x="-4" y="-4" width="${nodeW + 8}" height="${nodeH + 8}" rx="13" fill="none" stroke="${colors.selectedBorder}" stroke-width="2" opacity="0.35"></rect>`
+              : "";
+            return `<g class="dag-node${dimmed ? " dimmed" : ""}" transform="translate(${pos.x}, ${pos.y})" data-kind="artifact" data-id="${esc(a.artifact_id)}" tabindex="0" role="button" aria-pressed="${isSelected}" aria-label="${esc(a.artifact_id)} (${esc(word(a.freshness))})">${ring}<rect width="${nodeW}" height="${nodeH}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"></rect><text x="14" y="25" fill="${colors.ink}" font-size="12.5" font-weight="${isSelected ? "700" : "600"}">${esc(truncateText(a.artifact_id, 24))}</text><text x="14" y="43" fill="${colors.muted}" font-family="Cascadia Mono, Consolas, monospace" font-size="10.5">${esc(truncateText(a.path || a.role || "", 28))}</text><circle cx="19" cy="60" r="3.5" fill="${dotColor}"></circle><text x="28" y="63.5" fill="${dotColor}" font-size="11" font-weight="500">${esc(word(a.freshness))}</text></g>`;
+          })
+          .join("");
+        const cycleBanner = cycleNodes.length
+          ? `<div class="error-banner">${tr("检测到产物依赖环：", "Artifact DAG cycle detected involving: ")}<code>${esc(cycleNodes.join(", "))}</code></div>`
+          : "";
+        return (
+          cycleBanner +
+          `<div class="dag-card"><svg class="dag-svg" role="img" aria-label="${tr("产物依赖关系图", "Artifact dependency graph")}" viewBox="0 0 ${totalW} ${totalH}" style="min-width:${Math.min(totalW, 680)}px"><defs><marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${colors.slate}"></path></marker><marker id="arrow-impact" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${colors.red}"></path></marker><marker id="arrow-upstream" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${colors.upstreamBorder}"></path></marker></defs>${edgesSvg.join("")}${nodesSvg}</svg></div><div class="dag-legend"><div class="dag-legend-items"><span class="dag-legend-item"><span class="dot current" aria-hidden="true"></span>${esc(word("current"))}</span><span class="dag-legend-item"><span class="dot stale" aria-hidden="true"></span>${esc(word("stale"))}</span><span class="dag-legend-item"><span class="dot not_run" aria-hidden="true"></span>${esc(word("not_run"))}</span><span class="dag-legend-item"><span class="impact-swatch" aria-hidden="true"></span>${tr("下游受影响范围", "Downstream impact")}</span></div><button type="button" class="quiet-link" data-view="runs" data-open-compare="1">${tr("在实验与验证中对比回执", "Compare receipts in Runs & reviews")}</button></div>`
+        );
+      }
+      function shortHash(v) {
+        if (typeof v === "string" && v.length > 12) return v.slice(0, 12);
+        return v ?? "—";
+      }
+      function computeLeafDiff(a, b, path = "$", out = []) {
+        if (out.length >= 60) return out;
+        const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+        if (isObj(a) && isObj(b)) {
+          const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+          for (const k of keys) {
+            const next = `${path}.${k}`;
+            if (!(k in a)) out.push({ path: next, kind: "added", a: undefined, b: b[k] });
+            else if (!(k in b)) out.push({ path: next, kind: "removed", a: a[k], b: undefined });
+            else computeLeafDiff(a[k], b[k], next, out);
+          }
+          return out;
+        }
+        if (Array.isArray(a) && Array.isArray(b)) {
+          const max = Math.max(a.length, b.length);
+          for (let i = 0; i < max; i++) {
+            const next = `${path}[${i}]`;
+            if (i >= a.length) out.push({ path: next, kind: "added", a: undefined, b: b[i] });
+            else if (i >= b.length) out.push({ path: next, kind: "removed", a: a[i], b: undefined });
+            else computeLeafDiff(a[i], b[i], next, out);
+          }
+          return out;
+        }
+        if (a !== b) out.push({ path, kind: "changed", a, b });
+        return out;
+      }
+      function renderReceiptCompare(receipts) {
+        if (receipts.length < 2) {
+          return `<div class="empty">${tr("需要至少两条执行回执才能进行并排对比。当前项目已记录 " + receipts.length + " 条回执。", "At least two execution receipts are required for side-by-side comparison. Currently recorded: " + receipts.length + ".")}</div>`;
+        }
+        const ids = receipts.map((r) => r.receipt_id);
+        if (!ids.includes(compareReceiptA)) compareReceiptA = ids[0];
+        if (!ids.includes(compareReceiptB))
+          compareReceiptB = ids[1] || ids[0];
+        const recA = receipts.find((r) => r.receipt_id === compareReceiptA) || receipts[0];
+        const recB = receipts.find((r) => r.receipt_id === compareReceiptB) || receipts[1];
+        const optionHtml = (selectedId) =>
+          receipts
+            .map(
+              (r) =>
+                `<option value="${esc(r.receipt_id)}"${r.receipt_id === selectedId ? " selected" : ""}>${esc(r.receipt_id)} · ${esc(r.stage || "—")} · ${tr("退出码", "exit")} ${esc(r.exit_code ?? "—")}</option>`,
+            )
+            .join("");
+        const metaFields = [
+          ["stage", tr("阶段", "Stage"), recA.stage, recB.stage],
+          [
+            "argv",
+            tr("命令参数", "Command arguments"),
+            (recA.argv || []).join(" "),
+            (recB.argv || []).join(" "),
+          ],
+          ["exit_code", tr("退出码", "Exit code"), recA.exit_code, recB.exit_code],
+          ["started_at", tr("开始时间", "Started at"), recA.started_at, recB.started_at],
+          ["finished_at", tr("结束时间", "Finished at"), recA.finished_at, recB.finished_at],
+          ["duration_s", tr("耗时 (秒)", "Duration (s)"), recA.duration_s, recB.duration_s],
+          ["seed", tr("随机种子", "Seed"), recA.seed, recB.seed],
+          ["cwd", tr("工作目录", "Working dir"), recA.cwd, recB.cwd],
+          [
+            "selected",
+            tr("选用状态", "Selected"),
+            recA.selected ? tr("是", "yes") : tr("否", "no"),
+            recB.selected ? tr("是", "yes") : tr("否", "no"),
+          ],
+          ["stdout_sha256", "Stdout SHA-256", shortHash(recA.stdout_sha256), shortHash(recB.stdout_sha256)],
+          ["stderr_sha256", "Stderr SHA-256", shortHash(recA.stderr_sha256), shortHash(recB.stderr_sha256)],
+        ];
+        const metaRows = metaFields
+          .map(([, label, aVal, bVal]) => {
+            const changed = String(aVal ?? "") !== String(bVal ?? "");
+            return `<tr class="${changed ? "is-changed" : ""}"><td>${esc(label)}</td><td><code>${esc(aVal ?? "—")}</code></td><td><code>${esc(bVal ?? "—")}</code></td><td><span class="diff-badge ${changed ? "changed" : ""}">${changed ? tr("已变更", "Changed") : tr("相同", "Same")}</span></td></tr>`;
+          })
+          .join("");
+        const refTable = (title, refsA, refsB) => {
+          const toMap = (list) => {
+            const m = new Map();
+            for (const item of list || []) {
+              const key = item.artifact_id || item.path || "";
+              if (key) m.set(key, item);
+            }
+            return m;
+          };
+          const mapA = toMap(refsA);
+          const mapB = toMap(refsB);
+          const keys = [...new Set([...mapA.keys(), ...mapB.keys()])].sort();
+          if (!keys.length) {
+            return `<div class="diff-panel"><h3>${esc(title)}</h3><p class="muted small" style="padding:14px">${tr("两条回执均未声明此类产物。", "No artifacts recorded in either receipt.")}</p></div>`;
+          }
+          const rows = keys
+            .map((k) => {
+              const a = mapA.get(k);
+              const b = mapB.get(k);
+              const status = !a
+                ? "added"
+                : !b
+                  ? "removed"
+                  : a.sha256 !== b.sha256 || a.path !== b.path
+                    ? "changed"
+                    : "unchanged";
+              const statusText = {
+                added: tr("仅回执 B", "Added in B"),
+                removed: tr("仅回执 A", "Removed in B"),
+                changed: tr("摘要已变更", "Changed"),
+                unchanged: tr("相同", "Unchanged"),
+              }[status];
+              return `<tr class="${status !== "unchanged" ? "is-changed" : ""}"><td><code>${esc(k)}</code><div class="small muted">${esc(a?.path || b?.path || "")}</div></td><td title="${esc(a?.sha256 || "")}"><code>${esc(a ? shortHash(a.sha256) : "—")}</code></td><td title="${esc(b?.sha256 || "")}"><code>${esc(b ? shortHash(b.sha256) : "—")}</code></td><td><span class="diff-badge ${status}">${esc(statusText)}</span></td></tr>`;
+            })
+            .join("");
+          return `<div class="diff-panel"><h3>${esc(title)}</h3><div class="diff-scroll"><table class="diff-table"><thead><tr><th>${tr("产物", "Artifact")}</th><th>${tr("回执 A", "Receipt A")}</th><th>${tr("回执 B", "Receipt B")}</th><th>${tr("状态", "Status")}</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+        };
+        const leafDiffs = computeLeafDiff(recA, recB);
+        const leafHtml = leafDiffs.length
+          ? leafDiffs
+              .map(
+                (d) =>
+                  `<div><code>${esc(d.path)}</code>: <code>${esc(JSON.stringify(d.a))}</code> → <code>${esc(JSON.stringify(d.b))}</code></div>`,
+              )
+              .join("")
+          : `<p class="muted small">${tr("无结构化字段差异。", "No structured field differences.")}</p>`;
+        return (
+          `<div class="compare-bar"><label>${tr("回执 A", "Receipt A")}<select id="compare-a" aria-label="${tr("选择回执 A", "Select Receipt A")}">${optionHtml(recA.receipt_id)}</select></label><label>${tr("回执 B", "Receipt B")}<select id="compare-b" aria-label="${tr("选择回执 B", "Select Receipt B")}">${optionHtml(recB.receipt_id)}</select></label></div>` +
+          `<div class="diff-panel"><h3>${tr("执行元数据对比", "Execution metadata comparison")}</h3><div class="diff-scroll"><table class="diff-table"><thead><tr><th>${tr("字段", "Field")}</th><th><code>${esc(recA.receipt_id)}</code></th><th><code>${esc(recB.receipt_id)}</code></th><th>${tr("差异", "Delta")}</th></tr></thead><tbody>${metaRows}</tbody></table></div></div>` +
+          refTable(
+            tr("输出产物摘要对比", "Output artifact digests"),
+            recA.output_refs,
+            recB.output_refs,
+          ) +
+          refTable(
+            tr("输入产物摘要对比", "Input artifact digests"),
+            recA.input_refs,
+            recB.input_refs,
+          ) +
+          `<details><summary>${tr("结构化字段差异", "Structured leaf differences")} (${leafDiffs.length})</summary><div class="prompt-panel">${leafHtml}</div></details>`
+        );
+      }
       function warningBanner() {
         const items = data?.warnings || [];
         if (!items.length) return "";
@@ -1078,6 +1764,7 @@
         } else if (view === "outcomes") {
           renderOutcomes();
         } else if (view === "runs") {
+          const receipts = data.receipts || [];
           $("content").innerHTML =
             head(
               tr("执行与验证证据", "Execution & review evidence"),
@@ -1086,16 +1773,18 @@
                 "Receipts, selection and reviews from recorded evidence.",
               ),
             ) +
-            `<div class="section-head"><h2>${tr("执行回执", "Execution receipts")}</h2></div>` +
-            list(data.receipts || [], (r, i) =>
-              row(
-                "receipt",
-                i,
-                r.receipt_id,
-                `${r.stage || "—"} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
-                r.path,
-              ),
-            ) +
+            `<div class="section-head"><h2>${tr("执行回执", "Execution receipts")}</h2><div class="segmented" role="group" aria-label="${tr("回执视图模式", "Receipt view mode")}"><button type="button" data-runs-mode="list" aria-pressed="${!runsCompareMode}">${tr("列表", "List")}</button><button type="button" data-runs-mode="compare" aria-pressed="${runsCompareMode}">${tr("对比回执", "Compare receipts")}</button></div></div>` +
+            (runsCompareMode
+              ? renderReceiptCompare(receipts)
+              : list(receipts, (r, i) =>
+                  row(
+                    "receipt",
+                    i,
+                    r.receipt_id,
+                    `${r.stage || "—"} · ${tr("退出码", "exit")} ${r.exit_code ?? "—"}${r.selected ? " · " + tr("选用", "selected") : ""}`,
+                    r.path,
+                  ),
+                )) +
             `<div class="section-head"><h2>${tr("评审", "Reviews")}</h2></div>` +
             list(data.reviews || [], (r, i) =>
               row(
@@ -1171,7 +1860,7 @@
                 "Freshness and lifecycle are separate. File existence is not acceptance.",
               ),
             ) +
-            (view === "results"
+            (view === "results" && deliverablesMode === "list"
               ? `<div class="cards">${Object.keys(groups)
                   .map(
                     (k) =>
@@ -1179,16 +1868,20 @@
                   )
                   .join("")}</div>`
               : "") +
-            `<div class="search"><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}</div>` +
-            list(visible, (a) =>
-              row(
-                "artifact",
-                a.artifact_id,
-                a.role,
-                word(a.freshness) + " · " + a.lifecycle,
-                a.path,
-              ),
-            ) +
+            (view === "results"
+              ? `<div class="dag-toolbar"><div class="segmented" role="group" aria-label="${tr("视图模式", "View mode")}"><button type="button" data-deliverables-mode="list" aria-pressed="${deliverablesMode === "list"}">${tr("列表", "List")}</button><button type="button" data-deliverables-mode="dag" aria-pressed="${deliverablesMode === "dag"}">DAG</button></div><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}<button type="button" data-copy="mermaid">${tr("复制 Mermaid", "Copy Mermaid")}</button></div>`
+              : `<div class="search"><input id="search" aria-label="${tr("搜索产物", "Search artifacts")}" placeholder="${tr("搜索名称、角色或路径", "Search name, role or path")}" value="${esc(query)}">${filter !== "all" ? `<button data-filter="all">${tr("全部", "All")}</button>` : ""}</div>`) +
+            (view === "results" && deliverablesMode === "dag"
+              ? renderDagView(visible, arts)
+              : list(visible, (a) =>
+                  row(
+                    "artifact",
+                    a.artifact_id,
+                    a.role,
+                    word(a.freshness) + " · " + a.lifecycle,
+                    a.path,
+                  ),
+                )) +
             `<p class="muted small" style="margin-top:16px">${tr("逐问成果需要显式题目—模型—验证—论文关联；缺少关联时保留未知，不按文件名推测。", "Question-level outcomes require explicit problem–model–validation–paper links; missing links remain unknown.")}</p>`;
           if (data.artifact_errors?.length)
             $("content").innerHTML +=
@@ -1285,20 +1978,24 @@
               a.exists !== false &&
               a.freshness !== "not_run" &&
               a.freshness !== "missing";
-            body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd>${esc(word(a.freshness))} · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${
-              (a.dependencies || [])
-                .map((id) => {
-                  const dep = data.artifacts.find((x) => x.artifact_id === id);
-                  return row(
-                    "artifact",
-                    id,
-                    dep?.role || id,
-                    "",
-                    dep?.path || tr("关联产物未找到", "Dependency unavailable"),
-                  );
-                })
-                .join("") || tr("没有已登记依赖", "No registered dependencies")
-            }</dd></dl><div class="links">${
+            const downstreamIds = downstreamClosure(a.artifact_id, data.artifacts || []);
+            const upstreamHtml = (a.dependencies || []).length
+              ? `<div class="inspector-list">${(a.dependencies || [])
+                  .map((id) => {
+                    const dep = data.artifacts.find((x) => x.artifact_id === id);
+                    return `<button type="button" class="inspector-item" data-kind="artifact" data-id="${esc(id)}"><code>${esc(id)}</code><span class="${esc(dep?.freshness || "")}">${esc(dep ? word(dep.freshness) : tr("未找到", "Unavailable"))}</span></button>`;
+                  })
+                  .join("")}</div>`
+              : tr("没有已登记依赖", "No registered dependencies");
+            const downstreamHtml = downstreamIds.length
+              ? `<div class="inspector-list">${downstreamIds
+                  .map((id) => {
+                    const dep = data.artifacts.find((x) => x.artifact_id === id);
+                    return `<button type="button" class="inspector-item downstream" data-kind="artifact" data-id="${esc(id)}"><code>${esc(id)}</code><span class="${esc(dep?.freshness || "")}">${esc(dep ? word(dep.freshness) : tr("未找到", "Unavailable"))}</span></button>`;
+                  })
+                  .join("")}</div>`
+              : tr("没有受影响的下游产物", "No downstream dependents");
+            body = `<dl><dt>${tr("路径", "Path")}</dt><dd><code>${esc(a.path)}</code></dd><dt>${tr("新鲜度 / 生命周期", "Freshness / lifecycle")}</dt><dd><span class="${esc(a.freshness)}">${esc(word(a.freshness))}</span> · ${esc(a.lifecycle)}</dd><dt>${tr("生成器 / 回执", "Producer / receipt")}</dt><dd><code>${esc(a.producer_id || "—")}<br>${esc(a.producer_receipt_id || tr("未绑定", "Not bound"))}</code></dd><dt>${tr("变化原因", "Drift reason")}</dt><dd>${esc(a.drift_reason || "—")}</dd><dt>${tr("上游证据", "Upstream evidence")}</dt><dd>${upstreamHtml}</dd><dt>${tr("下游依赖产物", "Downstream dependents")}${downstreamIds.length ? ` (${tr("影响 " + downstreamIds.length + " 项", downstreamIds.length + " affected")})` : ""}</dt><dd>${downstreamHtml}</dd></dl><div class="links">${
               produced
                 ? `<a href="${artifactURL(a, true)}" download>${tr("下载文件", "Download file")}</a>`
                 : `<button type="button" disabled>${tr("下载文件", "Download file")}</button>`
@@ -1383,12 +2080,31 @@
       }
       document.addEventListener("click", async (e) => {
         const b = e.target.closest(
-          "[data-view],[data-kind],[data-filter],[data-copy]",
+          "[data-view],[data-kind],[data-filter],[data-copy],[data-deliverables-mode],[data-runs-mode]",
         );
         if (!b) return;
+        if (b.dataset.deliverablesMode) {
+          deliverablesMode = b.dataset.deliverablesMode;
+          render();
+          return;
+        }
+        if (b.dataset.runsMode) {
+          runsCompareMode = b.dataset.runsMode === "compare";
+          render();
+          return;
+        }
         if (b.dataset.copy) {
           let copiedText = "";
           try {
+            if (b.dataset.copy === "mermaid") {
+              copiedText = buildMermaidText(data?.artifacts || []);
+              await navigator.clipboard.writeText(copiedText);
+              $("notice").textContent = tr(
+                "已复制 Mermaid 依赖图",
+                "Mermaid graph copied",
+              );
+              return;
+            }
             const selectedIssue =
               selection?.kind === "issue"
                 ? data.blockers?.[selection.id]
@@ -1429,6 +2145,7 @@
         }
         if (b.dataset.view) {
           view = b.dataset.view;
+          if (b.dataset.openCompare === "1") runsCompareMode = true;
           selection = null;
           filter = "all";
           query = "";
@@ -1441,6 +2158,25 @@
           previewBlob = null;
         }
         render();
+      });
+      document.addEventListener("change", (e) => {
+        if (e.target.id === "compare-a") {
+          compareReceiptA = e.target.value;
+          render();
+        } else if (e.target.id === "compare-b") {
+          compareReceiptB = e.target.value;
+          render();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (
+          (e.key === "Enter" || e.key === " ") &&
+          e.target.classList?.contains("dag-node")
+        ) {
+          e.preventDefault();
+          selection = { kind: "artifact", id: e.target.dataset.id };
+          render();
+        }
       });
       document.addEventListener("input", (e) => {
         if (e.target.id === "search") {

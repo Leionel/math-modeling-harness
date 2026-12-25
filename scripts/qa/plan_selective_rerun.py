@@ -29,6 +29,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
 from _common import load_structured, rel_path, require_within, resolve_path, write_json  # noqa: E402
+from artifact_dag_export import (  # noqa: E402
+    build_dependents_map,
+    downstream_closure as _downstream_closure,
+    topological_order as _topological_order,
+)
 from artifact_dag_projector import project_artifact_dag  # noqa: E402
 from project_layout import StateLayoutError, resolve_control_path  # noqa: E402
 
@@ -51,45 +56,6 @@ _ROLE_GATES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _downstream_closure(roots: set[str], dependents: dict[str, set[str]]) -> set[str]:
-    affected = set(roots)
-    stack = list(roots)
-    while stack:
-        node_id = stack.pop()
-        for child in dependents.get(node_id, set()):
-            if child not in affected:
-                affected.add(child)
-                stack.append(child)
-    return affected
-
-
-def _topological_order(affected: set[str], node_by_id: dict[str, dict[str, Any]]) -> list[str]:
-    dependencies = {
-        node_id: {
-            str(dep.get("artifact_id"))
-            for dep in node_by_id[node_id].get("dependencies", [])
-            if isinstance(dep, dict) and str(dep.get("artifact_id")) in affected
-        }
-        for node_id in affected
-    }
-    ordered: list[str] = []
-    ready = sorted(node_id for node_id, deps in dependencies.items() if not deps)
-    remaining = {node_id: set(deps) for node_id, deps in dependencies.items() if deps}
-    while ready:
-        node_id = ready.pop(0)
-        ordered.append(node_id)
-        for _dependent, deps in sorted(remaining.items()):
-            deps.discard(node_id)
-        newly_ready = sorted(node_id for node_id, deps in remaining.items() if not deps)
-        for node_id in newly_ready:
-            remaining.pop(node_id)
-        ready.extend(newly_ready)
-    # A cycle among affected nodes leaves remainders; surface them instead of
-    # silently dropping work from the plan.
-    ordered.extend(sorted(remaining))
-    return ordered
-
-
 def build_rerun_plan(dag: dict[str, Any], root: Path, changed: list[str]) -> dict[str, Any]:
     errors: list[str] = []
     warnings: list[str] = []
@@ -105,11 +71,7 @@ def build_rerun_plan(dag: dict[str, Any], root: Path, changed: list[str]) -> dic
         artifact_id = node.get("artifact_id")
         if isinstance(artifact_id, str) and artifact_id:
             node_by_id[artifact_id] = node
-    dependents: dict[str, set[str]] = {}
-    for node_id, node in node_by_id.items():
-        for dependency in node.get("dependencies", []) if isinstance(node.get("dependencies"), list) else []:
-            if isinstance(dependency, dict) and isinstance(dependency.get("artifact_id"), str):
-                dependents.setdefault(dependency["artifact_id"], set()).add(node_id)
+    dependents = build_dependents_map(node_by_id)
 
     projection, projection_errors, events = project_artifact_dag(dag, project_root=root)
     errors.extend(projection_errors)

@@ -95,10 +95,25 @@ def _receipts(root: Path, warnings: list[dict[str, str]] | None = None) -> list[
             "receipt_id": entry.get("receipt_id"),
             "stage": entry.get("stage") or receipt.get("stage"),
             "selected": (entry.get("receipt_id") in (index.get("selection") or {}).get("selected_receipt_ids", [])),
+            "command_id": receipt.get("command_id"),
+            "run_id": receipt.get("run_id"),
             "exit_code": receipt.get("exit_code"),
-            "argv": receipt.get("argv"),
+            "argv": receipt.get("argv") or [],
+            "cwd": receipt.get("cwd"),
             "started_at": receipt.get("started_at"),
             "finished_at": receipt.get("finished_at"),
+            "duration_s": receipt.get("duration_s"),
+            "seed": receipt.get("seed"),
+            "stdout_path": receipt.get("stdout_path"),
+            "stderr_path": receipt.get("stderr_path"),
+            "stdout_sha256": receipt.get("stdout_sha256"),
+            "stderr_sha256": receipt.get("stderr_sha256"),
+            "input_refs": receipt.get("input_refs") if isinstance(receipt.get("input_refs"), list) else [],
+            "output_refs": receipt.get("output_refs") if isinstance(receipt.get("output_refs"), list) else [],
+            "env_note": receipt.get("env_note"),
+            "metadata": receipt.get("metadata"),
+            "generation": receipt.get("generation"),
+            "supersedes_receipt_id": receipt.get("supersedes_receipt_id"),
             "path": entry.get("receipt_path"),
         })
     return sorted(rows, key=lambda row: str(row.get("started_at") or ""))
@@ -223,6 +238,21 @@ def snapshot(root: Path) -> dict[str, Any]:
             kept.get("actor_class", "human") == "agent" and row.get("actor_class", "human") == "human"
         ):
             checkpoints[stage] = row
+    raw_artifacts = artifacts.get("artifacts") or []
+    dependents_by_id: dict[str, set[str]] = {}
+    for row in raw_artifacts:
+        if not isinstance(row, dict) or not isinstance(row.get("artifact_id"), str):
+            continue
+        artifact_id = row["artifact_id"]
+        for dep_id in row.get("dependencies") or []:
+            if isinstance(dep_id, str) and dep_id:
+                dependents_by_id.setdefault(dep_id, set()).add(artifact_id)
+    enriched_artifacts = [
+        {**row, "dependents": sorted(dependents_by_id.get(str(row.get("artifact_id")), set()))}
+        if isinstance(row, dict)
+        else row
+        for row in raw_artifacts
+    ]
     return {
         "project_root": str(root),
         "run_id": state.get("run_id"),
@@ -259,7 +289,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "next_actions": state.get("next_actions") or [],
         "stale_artifacts": state.get("stale_artifacts") or [],
         "pending_human_checkpoints": state.get("pending_human_checkpoints") or [],
-        "artifacts": artifacts.get("artifacts") or [],
+        "artifacts": enriched_artifacts,
         "artifact_errors": artifacts.get("errors") or [],
         "receipts": receipts,
         "reviews": reviews,

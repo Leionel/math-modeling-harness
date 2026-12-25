@@ -180,12 +180,12 @@ class GuidedInitAndHelpTest(unittest.TestCase):
         positions = [core_section.index(f"    {cmd} ") for cmd in core_order]
         self.assertEqual(positions, sorted(positions))
 
-        # Verify parser still registers all 32 subcommands in a single _SubParsersAction.
+        # Verify parser still registers all 33 subcommands in a single _SubParsersAction.
         parser = harness.build_parser()
         subparser_actions = [a for a in parser._actions if isinstance(a, _SubParsersAction)]
         self.assertEqual(len(subparser_actions), 1)
         all_commands = sorted(subparser_actions[0].choices)
-        self.assertEqual(len(all_commands), 32)
+        self.assertEqual(len(all_commands), 33)
         for cmd in all_commands:
             self.assertIn(f"    {cmd}", out)
             sub_help = self.run_cli(cmd, "--help")
