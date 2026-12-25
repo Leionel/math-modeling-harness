@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
-from _common import rel_path, sha256_file
+from _common import FileDigestCache, rel_path, sha256_file
 
 
 REPORT_SCHEMA_VERSION = "1.0"
@@ -14,10 +15,14 @@ EVALUATOR_VERSION = "p0-comparator-v1"
 ALLOWED_OPERATORS = {"<=", "<", ">=", ">", "==", "!="}
 
 
-def file_ref(path: Path, root: Path) -> dict[str, str]:
+def file_ref(
+    path: Path,
+    root: Path,
+    digest_cache: FileDigestCache | MutableMapping[Path, str] | None = None,
+) -> dict[str, str]:
     """Create a content-addressed local file reference."""
 
-    return {"path": rel_path(path, root), "sha256": sha256_file(path)}
+    return {"path": rel_path(path, root), "sha256": sha256_file(path, cache=digest_cache)}
 
 
 def declared_obligations(model_contract: dict[str, Any]) -> dict[str, dict[str, Any]]:

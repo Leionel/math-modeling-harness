@@ -13,7 +13,7 @@ from typing import Any, Mapping
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
-from _common import load_structured, rel_path, resolve_path, sha256_file, sha256_json  # noqa: E402
+from _common import FileDigestCache, load_structured, rel_path, resolve_path, sha256_file, sha256_json  # noqa: E402
 from validation.obligations import file_ref, verify_validation_report  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 
@@ -223,6 +223,7 @@ def _cross_references_v2(
 
     errors: list[str] = []
     warnings: list[str] = []
+    digest_cache = FileDigestCache()
     try:
         state = load_runtime_state(paths["run_manifest"], project_root=root, allow_legacy=False)
     except (OSError, ValueError, TypeError, RuntimeStateError) as exc:
@@ -260,7 +261,7 @@ def _cross_references_v2(
             errors.append(f"frozen_results.{field} must be a file reference")
             continue
         path = resolve_path(ref["path"], root).resolve()
-        if not path.is_file() or ref.get("sha256") != sha256_file(path):
+        if not path.is_file() or ref.get("sha256") != sha256_file(path, cache=digest_cache):
             errors.append(f"frozen_results.{field} SHA-256 drift")
     for label, value in (("evidence_registry", registry), ("paper_plan", plan)):
         if value.get("run_id") != manifest.get("run_id"):
@@ -283,6 +284,7 @@ def _cross_references(
     errors: list[str] = []
     warnings: list[str] = []
     require_hashes = manifest.get("integrity_mode", "research") == "submission"
+    digest_cache = FileDigestCache()
 
     def unique(label: str, values: list[Any]) -> set[Any]:
         if len(values) != len(set(values)):
@@ -306,7 +308,7 @@ def _cross_references(
             if require_hashes:
                 errors.append(f"{owner}.sha256 is required in submission integrity mode")
             return path
-        actual = sha256_file(path)
+        actual = sha256_file(path, cache=digest_cache)
         if expected != actual:
             errors.append(f"{owner} sha256 does not match {raw_path}")
         return path
@@ -444,43 +446,46 @@ def _cross_references(
         if (ref.get("path"), ref.get("sha256")) not in validation_refs:
             errors.append(f"validation obligation {row.get('obligation_id')} report is not in validation_snapshot")
     derived_obligations: dict[str, dict[str, Any]] = {}
-    for index, ref in enumerate(frozen.get("validation_snapshot", [])):
-        report_path = verify_file_ref(f"frozen_results.validation_snapshot[{index}]", ref)
-        if report_path is None:
-            continue
-        try:
-            report = load_structured(report_path)
-            if not isinstance(report, dict):
-                raise ValueError("validation report must be an object")
-            measurement_ref = report.get("measurement_snapshot")
-            if not isinstance(measurement_ref, dict):
-                raise ValueError("validation report has no measurement_snapshot")
-            measurements_path = verify_file_ref(
-                f"validation report {rel_path(report_path, root)}.measurement_snapshot", measurement_ref
-            )
-            if measurements_path is None:
+    validation_snapshots = frozen.get("validation_snapshot", [])
+    if validation_snapshots:
+        model_contract_ref = file_ref(paths["model_contract"], root, digest_cache=digest_cache)
+        for index, ref in enumerate(validation_snapshots):
+            report_path = verify_file_ref(f"frozen_results.validation_snapshot[{index}]", ref)
+            if report_path is None:
                 continue
-            measurements = load_structured(measurements_path)
-            if not isinstance(measurements, dict):
-                raise ValueError("measurement snapshot must be an object")
-            expected_report = verify_validation_report(
-                report,
-                model,
-                measurements,
-                file_ref(paths["model_contract"], root),
-                file_ref(measurements_path, root),
-            )
-            for expected_row in expected_report["obligations"]:
-                obligation_id = expected_row["obligation_id"]
-                if obligation_id in derived_obligations:
-                    errors.append(f"validation obligation {obligation_id} is derived by more than one report")
-                derived_obligations[obligation_id] = {
-                    "obligation_id": obligation_id,
-                    "status": expected_row["status"],
-                    "report": ref,
-                }
-        except (OSError, ValueError, TypeError) as exc:
-            errors.append(f"cannot independently verify validation report {ref.get('path')}: {exc}")
+            try:
+                report = load_structured(report_path)
+                if not isinstance(report, dict):
+                    raise ValueError("validation report must be an object")
+                measurement_ref = report.get("measurement_snapshot")
+                if not isinstance(measurement_ref, dict):
+                    raise ValueError("validation report has no measurement_snapshot")
+                measurements_path = verify_file_ref(
+                    f"validation report {rel_path(report_path, root)}.measurement_snapshot", measurement_ref
+                )
+                if measurements_path is None:
+                    continue
+                measurements = load_structured(measurements_path)
+                if not isinstance(measurements, dict):
+                    raise ValueError("measurement snapshot must be an object")
+                expected_report = verify_validation_report(
+                    report,
+                    model,
+                    measurements,
+                    model_contract_ref,
+                    file_ref(measurements_path, root, digest_cache=digest_cache),
+                )
+                for expected_row in expected_report["obligations"]:
+                    obligation_id = expected_row["obligation_id"]
+                    if obligation_id in derived_obligations:
+                        errors.append(f"validation obligation {obligation_id} is derived by more than one report")
+                    derived_obligations[obligation_id] = {
+                        "obligation_id": obligation_id,
+                        "status": expected_row["status"],
+                        "report": ref,
+                    }
+            except (OSError, ValueError, TypeError) as exc:
+                errors.append(f"cannot independently verify validation report {ref.get('path')}: {exc}")
     frozen_by_id = {
         row.get("obligation_id"): row
         for row in frozen_obligations
@@ -506,7 +511,7 @@ def _cross_references(
         if (
             snapshot.get("kind") == "frozen_results"
             and snapshot_path == supplied_frozen
-            and snapshot.get("sha256") == sha256_file(supplied_frozen)
+            and snapshot.get("sha256") == sha256_file(supplied_frozen, cache=digest_cache)
         ):
             matching_snapshot = True
     if not frozen_registry_snapshots or not matching_snapshot:

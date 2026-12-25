@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections.abc import MutableMapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -25,12 +26,52 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def sha256_file(path: Path) -> str:
+def _read_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+class FileDigestCache:
+    """Explicit per-run cache of SHA-256 file digests keyed by resolved path."""
+
+    def __init__(self) -> None:
+        self._digests: dict[Path, str] = {}
+
+    def sha256(self, path: Path) -> str:
+        resolved = path.resolve()
+        cached = self._digests.get(resolved)
+        if cached is None:
+            cached = _read_sha256(resolved)
+            self._digests[resolved] = cached
+        return cached
+
+    def invalidate(self, path: Path) -> None:
+        self._digests.pop(path.resolve(), None)
+
+    def __contains__(self, path: Path) -> bool:
+        return path.resolve() in self._digests
+
+    def __len__(self) -> int:
+        return len(self._digests)
+
+
+def sha256_file(
+    path: Path,
+    cache: FileDigestCache | MutableMapping[Path, str] | None = None,
+) -> str:
+    if cache is None:
+        return _read_sha256(path)
+    if isinstance(cache, FileDigestCache):
+        return cache.sha256(path)
+    resolved = path.resolve()
+    cached = cache.get(resolved)
+    if cached is None:
+        cached = _read_sha256(resolved)
+        cache[resolved] = cached
+    return cached
 
 
 def sha256_json(value: Any) -> str:
