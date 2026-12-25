@@ -14,8 +14,9 @@ import json
 import os
 import shlex
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 ALLOW_ENV = "MATH_HARNESS_ALLOW_REVIEW_TOOL"
 BACKEND_ENV = "MATH_HARNESS_REVIEW_BACKEND"

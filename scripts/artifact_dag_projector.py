@@ -8,8 +8,9 @@ as the factual view of current/stale/invalidation state.
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from _common import resolve_path, sha256_file
 

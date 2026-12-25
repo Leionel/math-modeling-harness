@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Callable, Sequence, Any
+from collections.abc import Callable, Sequence
+from typing import Any
 import numpy as np
 
 

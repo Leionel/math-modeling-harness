@@ -13,8 +13,9 @@ import hashlib
 import json
 import shutil
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from _common import exclusive_path_lock, load_structured, rel_path, resolve_path, write_json_atomic
 from profiles.normalization import NormalizationError, normalize_manifest
