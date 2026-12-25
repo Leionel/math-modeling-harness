@@ -485,7 +485,7 @@ def swarm_offsets(values: list[float], *, width: float = 0.34) -> list[float]:
 
 def plot_beeswarm(ax: Any, rows: list[dict[str, Any]], args: argparse.Namespace) -> None:
     groups = distribution_groups(rows, args)
-    for position, (label, values) in enumerate(groups, start=1):
+    for position, (_label, values) in enumerate(groups, start=1):
         offsets = [position + offset for offset in swarm_offsets(values)]
         ax.scatter(
             offsets,
