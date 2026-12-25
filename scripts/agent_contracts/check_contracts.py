@@ -19,6 +19,7 @@ from typing import Any, Mapping
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from _common import iter_schema_errors  # noqa: E402
 from agent_contracts import policy as policy_module  # noqa: E402
 from agent_contracts.contract import (  # noqa: E402
     AGENT_CONTRACTS_DIR,
@@ -56,13 +57,10 @@ HUMAN_ONLY_COMMANDS = frozenset({"ai confirm-none"})
 
 
 def _schema_errors(contract: Mapping[str, Any]) -> list[str]:
-    import jsonschema  # noqa: PLC0415 - already a Harness dependency
-
     schema = json.loads(AGENT_CONTRACT_SCHEMA.read_text(encoding="utf-8"))
-    validator = jsonschema.Draft202012Validator(schema)
     return [
         f"{error.json_path}: {error.message}"
-        for error in sorted(validator.iter_errors(contract), key=lambda row: str(row.json_path))
+        for error in iter_schema_errors(contract, schema, sort_by="json_path")
     ]
 
 

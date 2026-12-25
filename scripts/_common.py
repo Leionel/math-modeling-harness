@@ -238,3 +238,67 @@ def require_within(path: Path, root: Path, *, label: str) -> Path:
     except ValueError as exc:
         raise ValueError(f"{label} must stay inside the project root: {resolved}") from exc
     return resolved
+
+
+def iter_schema_errors(
+    instance: Any,
+    schema: Mapping[str, Any],
+    *,
+    draft: str = "2020-12",
+    sort_by: str | None = "absolute_path",
+    missing_dependency_message: str | None = None,
+) -> list[Any]:
+    """Lazily validate ``instance`` against ``schema`` and return validation errors."""
+
+    try:
+        import jsonschema
+    except ImportError as exc:  # pragma: no cover - depends on environment
+        if missing_dependency_message is not None:
+            raise RuntimeError(missing_dependency_message) from exc
+        raise
+
+    if draft == "2020-12":
+        validator_cls = jsonschema.Draft202012Validator
+    elif draft == "7":
+        validator_cls = jsonschema.Draft7Validator
+    elif draft == "auto":
+        validator_cls = (
+            jsonschema.Draft202012Validator
+            if "2020-12" in str(schema.get("$schema", ""))
+            else jsonschema.Draft7Validator
+        )
+    else:
+        raise ValueError(f"unsupported JSON Schema draft: {draft!r}")
+
+    errors = validator_cls(schema).iter_errors(instance)
+    if sort_by is None:
+        return list(errors)
+    if sort_by == "absolute_path":
+        return sorted(errors, key=lambda error: list(error.absolute_path))
+    if sort_by == "json_path":
+        return sorted(errors, key=lambda error: str(error.json_path))
+    if sort_by == "path":
+        return sorted(errors, key=lambda error: error.path)
+    raise ValueError(f"unsupported sort_by mode: {sort_by!r}")
+
+
+def format_schema_errors(
+    instance: Any,
+    schema: Mapping[str, Any],
+    *,
+    draft: str = "2020-12",
+    sort_by: str | None = "absolute_path",
+    missing_dependency_message: str | None = None,
+) -> list[str]:
+    """Validate ``instance`` and format errors as slash-joined paths with ``$`` root fallback."""
+
+    return [
+        f"{'/'.join(str(part) for part in error.absolute_path) or '$'}: {error.message}"
+        for error in iter_schema_errors(
+            instance,
+            schema,
+            draft=draft,
+            sort_by=sort_by,
+            missing_dependency_message=missing_dependency_message,
+        )
+    ]

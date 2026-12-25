@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
-from _common import exclusive_path_lock, load_structured, rel_path, resolve_path, write_json_atomic
+from _common import exclusive_path_lock, iter_schema_errors, load_structured, rel_path, resolve_path, write_json_atomic
 from profiles.normalization import NormalizationError, normalize_manifest
 from project_layout import (
     CONTROL_FILENAMES,
@@ -78,14 +78,16 @@ def _policy_target(value: Any, root: Path) -> tuple[Path, str]:
 
 
 def _schema_errors(name: str, value: Mapping[str, Any]) -> list[str]:
-    try:
-        import jsonschema
-    except ImportError as exc:  # pragma: no cover - doctor marks jsonschema required
-        raise RuntimeError("state-layout migration requires jsonschema; install requirements-dev.txt") from exc
     schema_path = REPO_ROOT / "schemas" / SCHEMA_BY_FILE[name]
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    validator = jsonschema.Draft202012Validator(schema)
-    return [error.message for error in sorted(validator.iter_errors(dict(value)), key=lambda error: list(error.absolute_path))]
+    return [
+        error.message
+        for error in iter_schema_errors(
+            dict(value),
+            schema,
+            missing_dependency_message="state-layout migration requires jsonschema; install requirements-dev.txt",
+        )
+    ]
 
 
 def _require_v2_source(root: Path) -> tuple[dict[str, Path], dict[str, dict[str, Any]], dict[str, bytes]]:

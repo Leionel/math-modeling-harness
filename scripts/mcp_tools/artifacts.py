@@ -12,8 +12,15 @@ friendlier name, so this module exposes verification instead.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Mapping
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from _common import iter_schema_errors  # noqa: E402
 
 CONTRACT_SCHEMA_BY_ROLE: dict[str, str] = {
     "model_contract": "model_contract.schema.json",
@@ -142,11 +149,9 @@ def _verify_schema(root: Path, node: Mapping[str, Any], module: Mapping[str, Any
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"errors": [f"cannot read {role}: {exc}"], "detail": schema_name}
-    import jsonschema  # noqa: PLC0415 - already a Harness dependency
-
     errors = [
         f"schema {schema_name}: {error.json_path}: {error.message}"
-        for error in jsonschema.Draft202012Validator(schema).iter_errors(document)
+        for error in iter_schema_errors(document, schema, sort_by=None)
     ]
     return {"errors": errors, "detail": f"{schema_name} ({len(errors)} violation(s))"}
 

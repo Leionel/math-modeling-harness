@@ -25,7 +25,7 @@ for _directory in (SCRIPTS_DIR, SCRIPTS_DIR / "qa"):
         sys.path.insert(0, str(_directory))
 
 import verifiers  # noqa: E402
-from _common import load_structured  # noqa: E402
+from _common import format_schema_errors, load_structured  # noqa: E402
 
 DECLARATIONS_DIR = SCRIPT_DIR / "declarations"
 COMPOSITIONS_PATH = SCRIPT_DIR / "compositions.yaml"
@@ -90,7 +90,7 @@ def load_declarations(
         if not isinstance(declaration, Mapping):
             errors.append(f"{label}: declaration must be an object")
             continue
-        errors.extend(f"{label}: {message}" for message in _schema_errors(dict(declaration), schema))
+        errors.extend(f"{label}: {message}" for message in format_schema_errors(dict(declaration), schema))
         capability_id = declaration.get("capability_id")
         if not isinstance(capability_id, str):
             continue
@@ -216,14 +216,3 @@ def compose(
         "artifact_roles": sorted(roles),
         "gates": [gate for gate in verifiers.GATES if gate in gates],
     }
-
-
-def _schema_errors(instance: dict[str, Any], schema: Mapping[str, Any]) -> list[str]:
-    import jsonschema  # noqa: PLC0415 - already a Harness dependency
-
-    validator = jsonschema.Draft202012Validator(schema)
-    errors = sorted(validator.iter_errors(instance), key=lambda error: list(error.absolute_path))
-    return [
-        f"{'/'.join(str(part) for part in error.absolute_path) or '$'}: {error.message}"
-        for error in errors
-    ]
