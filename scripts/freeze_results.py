@@ -14,7 +14,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common import load_structured, rel_path, resolve_path, sha256_file, sha256_json, write_json  # noqa: E402
+from _common import load_structured, rel_path, require_within, resolve_path, sha256_file, sha256_json, write_json  # noqa: E402
 from runtime_state import RuntimeStateError, load_runtime_state  # noqa: E402
 from validation.obligations import (  # noqa: E402
     declared_obligations,
@@ -22,6 +22,10 @@ from validation.obligations import (  # noqa: E402
     validation_verdict,
     verify_validation_report,
 )
+
+
+def _require_project_path(raw: str, root: Path, *, label: str) -> Path:
+    return require_within(resolve_path(raw, root), root, label=label)
 
 
 def numeric_display(value: Any, precision: int) -> str:
@@ -120,7 +124,7 @@ def inspect_validation_reports(
     snapshots: list[dict[str, str]] = []
     verdicts: dict[str, dict[str, Any]] = {}
     for raw_path in raw_paths:
-        path = resolve_path(raw_path, root).resolve()
+        path = _require_project_path(raw_path, root, label="--validation")
         if not path.is_file():
             raise ValueError(f"validation artifact does not exist: {path}")
         report = load_structured(path)
@@ -129,7 +133,7 @@ def inspect_validation_reports(
         measurement_ref = report.get("measurement_snapshot")
         if not isinstance(measurement_ref, dict) or not isinstance(measurement_ref.get("path"), str):
             raise ValueError(f"validation report must contain measurement_snapshot.path: {raw_path}")
-        measurements_path = resolve_path(measurement_ref["path"], root).resolve()
+        measurements_path = _require_project_path(measurement_ref["path"], root, label="measurement_snapshot.path")
         if not measurements_path.is_file():
             raise ValueError(f"measurement snapshot does not exist: {measurement_ref['path']}")
         actual_measurement_ref = file_ref(measurements_path, root)
@@ -222,7 +226,7 @@ def _verify_v2_receipt(
                 expected = ref.get("sha256")
                 if not isinstance(expected, str):
                     raise ValueError(f"selected receipt {field}[{index_value}] is missing its SHA-256 binding")
-                path = resolve_path(ref["path"], root).resolve()
+                path = _require_project_path(ref["path"], root, label=f"receipt {field}[{index_value}]")
                 if not path.is_file() or sha256_file(path) != expected:
                     raise ValueError(f"selected receipt {field}[{index_value}] SHA-256 drift: {ref['path']}")
     block = {
@@ -256,7 +260,7 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
         if index_path is not None and index_path.is_file():
             index = load_structured(index_path)
     if args.run_index:
-        index_path = resolve_path(args.run_index, root).resolve()
+        index_path = _require_project_path(args.run_index, root, label="--run-index")
         if not index_path.is_file():
             raise ValueError(f"run_index does not exist: {args.run_index}")
         index = load_structured(index_path)
@@ -278,11 +282,11 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
         require_io_hash=require_io_hash,
     )
 
-    source = resolve_path(args.source, root).resolve()
-    output = resolve_path(args.output, root).resolve()
-    model_contract_path = resolve_path(args.model_contract, root).resolve()
+    source = _require_project_path(args.source, root, label="--source")
+    output = _require_project_path(args.output, root, label="--output")
+    model_contract_path = _require_project_path(args.model_contract, root, label="--model-contract")
     if args.freeze_receipt:
-        freeze_receipt_path = resolve_path(args.freeze_receipt, root).resolve()
+        freeze_receipt_path = _require_project_path(args.freeze_receipt, root, label="--freeze-receipt")
         freeze_receipt = load_structured(freeze_receipt_path)
         if (
             not isinstance(freeze_receipt, dict)
@@ -325,10 +329,10 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
     if not isinstance(rows, list) or not rows:
         raise ValueError("source must contain a non-empty results array")
 
-    def refs(raw_paths: list[str]) -> list[dict[str, str]]:
+    def refs(raw_paths: list[str], *, label: str) -> list[dict[str, str]]:
         result: list[dict[str, str]] = []
         for raw_path in raw_paths:
-            path = resolve_path(raw_path, root).resolve()
+            path = _require_project_path(raw_path, root, label=label)
             if not path.is_file():
                 raise ValueError(f"artifact does not exist: {path}")
             result.append({"path": rel_path(path, root), "sha256": sha256_file(path)})
@@ -348,7 +352,7 @@ def _freeze_v2(args: argparse.Namespace, *, root: Path, receipt_path: Path, mani
         "frozen_at": datetime.now(timezone.utc).isoformat(),
         "model_contract_snapshot": {"path": rel_path(model_contract_path, root), "sha256": sha256_file(model_contract_path)},
         "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source)},
-        "input_snapshot": refs(args.input), "code_snapshot": refs(args.code),
+        "input_snapshot": refs(args.input, label="--input"), "code_snapshot": refs(args.code, label="--code"),
         "validation_snapshot": validation_snapshot, "validation_obligations": validation_obligations,
         "validation_verdict": overall_verdict, "claimable": claimable,
         "command": f"receipt:{receipt_id}", "seed": args.seed if args.seed is not None else receipt.get("seed"),
@@ -389,25 +393,41 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.project_root).resolve()
-    manifest_candidate = resolve_path(args.manifest, root).resolve() if args.manifest else (root / "run_manifest.json").resolve()
-    manifest_path = manifest_candidate if manifest_candidate.is_file() else None
-    receipt_candidate = args.receipt or args.command_receipt
+    try:
+        manifest_candidate = (
+            _require_project_path(args.manifest, root, label="--manifest")
+            if args.manifest
+            else require_within(root / "run_manifest.json", root, label="run_manifest.json")
+        )
+        manifest_path = manifest_candidate if manifest_candidate.is_file() else None
+        receipt_candidate = args.receipt or args.command_receipt
+        receipt_candidate_path = (
+            _require_project_path(
+                receipt_candidate,
+                root,
+                label="--receipt" if args.receipt else "--command-receipt",
+            )
+            if receipt_candidate
+            else None
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     use_v2 = bool(manifest_path and manifest_path.is_file() and load_structured(manifest_path).get("schema_version") == "2.0")
-    if not use_v2 and receipt_candidate:
-        candidate_path = resolve_path(receipt_candidate, root).resolve()
+    if not use_v2 and receipt_candidate_path is not None:
         try:
-            candidate_value = load_structured(candidate_path)
+            candidate_value = load_structured(receipt_candidate_path)
         except (OSError, ValueError, TypeError):
             candidate_value = None
         use_v2 = isinstance(candidate_value, dict) and candidate_value.get("schema_version") == "2.0"
     if use_v2:
         try:
-            if not receipt_candidate:
+            if receipt_candidate_path is None:
                 raise ValueError("v2 result freeze requires --receipt (selected command receipt)")
             return _freeze_v2(
                 args,
                 root=root,
-                receipt_path=resolve_path(receipt_candidate, root).resolve(),
+                receipt_path=receipt_candidate_path,
                 manifest_path=manifest_path,
             )
         except (OSError, ValueError, TypeError, json.JSONDecodeError, RuntimeStateError) as exc:
@@ -416,9 +436,13 @@ def main() -> int:
     if not args.command:
         print("ERROR: legacy result freeze requires --command; use --receipt for v2", file=sys.stderr)
         return 2
-    source = resolve_path(args.source, root).resolve()
-    output = resolve_path(args.output, root).resolve()
-    model_contract_path = resolve_path(args.model_contract, root).resolve()
+    try:
+        source = _require_project_path(args.source, root, label="--source")
+        output = _require_project_path(args.output, root, label="--output")
+        model_contract_path = _require_project_path(args.model_contract, root, label="--model-contract")
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if not source.is_file():
         print(f"ERROR: source result file does not exist: {source}", file=sys.stderr)
         return 2
@@ -436,10 +460,10 @@ def main() -> int:
         if not isinstance(rows, list) or not rows:
             raise ValueError("source must be a non-empty list or an object with a non-empty results list")
 
-        def refs(raw_paths: list[str]) -> list[dict[str, str]]:
+        def refs(raw_paths: list[str], *, label: str) -> list[dict[str, str]]:
             output_refs: list[dict[str, str]] = []
             for raw_path in raw_paths:
-                path = resolve_path(raw_path, root).resolve()
+                path = _require_project_path(raw_path, root, label=label)
                 if not path.is_file():
                     raise ValueError(f"artifact does not exist: {path}")
                 output_refs.append({"path": rel_path(path, root), "sha256": sha256_file(path)})
@@ -447,7 +471,7 @@ def main() -> int:
 
         command_receipt_block = None
         if args.command_receipt:
-            receipt_path = resolve_path(args.command_receipt, root).resolve()
+            receipt_path = _require_project_path(args.command_receipt, root, label="--command-receipt")
             if not receipt_path.is_file():
                 raise ValueError(f"command receipt does not exist: {receipt_path}")
             receipt = load_structured(receipt_path)
@@ -501,8 +525,8 @@ def main() -> int:
                 "sha256": sha256_file(model_contract_path),
             },
             "source_snapshot": {"path": rel_path(source, root), "sha256": sha256_file(source)},
-            "input_snapshot": refs(args.input),
-            "code_snapshot": refs(args.code),
+            "input_snapshot": refs(args.input, label="--input"),
+            "code_snapshot": refs(args.code, label="--code"),
             "validation_snapshot": validation_snapshot,
             "validation_obligations": validation_obligations,
             "validation_verdict": overall_verdict,
