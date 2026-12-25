@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -208,12 +209,12 @@ def iso8601(value: Any, owner: str, errors: list[str]) -> None:
         errors.append(f"{owner} must be ISO-8601")
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     manifest_path = resolve_path(args.manifest, root).resolve()

@@ -22,19 +22,41 @@ def project_file(root: Path, raw: str) -> Path:
     return path
 
 
+def _relative_label(root: Path, path: Path, raw: str) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return raw
+
+
 def read_object(root: Path, raw: str) -> dict[str, Any]:
     path = project_file(root, raw)
     if not path.is_file():
         return {}
-    value = json.loads(path.read_text(encoding="utf-8"))
+    label = _relative_label(root, path, raw)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{label}: {exc}") from exc
     if not isinstance(value, dict):
-        raise ValueError(f"{raw} must contain an object")
+        raise ValueError(f"{label}: must contain an object")
     return value
 
 
-def source_catalog(root: Path) -> list[dict[str, Any]]:
+def source_catalog(
+    root: Path,
+    errors: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Only named author sources and paths already referenced by receipts/reviews."""
     sources: list[dict[str, Any]] = []
+
+    def read_optional(raw: str) -> dict[str, Any]:
+        try:
+            return read_object(root, raw)
+        except (OSError, ValueError) as exc:
+            if errors is not None:
+                errors.append(str(exc))
+            return {}
 
     def add(identifier: str, raw: str, kind: str, expected: str | None = None) -> None:
         path = project_file(root, raw)
@@ -59,7 +81,7 @@ def source_catalog(root: Path) -> list[dict[str, Any]]:
             }
         )
 
-    compile_index = read_object(root, ".harness/authoring/compile_index.json")
+    compile_index = read_optional(".harness/authoring/compile_index.json")
     indexed = {
         row.get("role"): row.get("source_path")
         for row in compile_index.get("entries", [])
@@ -76,12 +98,13 @@ def source_catalog(root: Path) -> list[dict[str, Any]]:
             raw = path.relative_to(root.resolve()).as_posix()
             add(f"paper:{raw}", raw, "paper_source")
     index_path = resolve_control_path(root, "run_index.json")
-    index = read_object(root, str(index_path))
-    for entry in index.get("receipts", []):
+    index = read_optional(str(index_path))
+    receipts_list = index.get("receipts", [])
+    for entry in receipts_list if isinstance(receipts_list, list) else []:
         if not isinstance(entry, dict) or not entry.get("receipt_path"):
             continue
-        receipt = read_object(root, str(entry["receipt_path"]))
-        if receipt.get("receipt_id") != entry.get("receipt_id"):
+        receipt = read_optional(str(entry["receipt_path"]))
+        if not receipt or receipt.get("receipt_id") != entry.get("receipt_id"):
             continue
         for stream in ("stdout", "stderr"):
             if isinstance(receipt.get(f"{stream}_path"), str):
@@ -92,10 +115,11 @@ def source_catalog(root: Path) -> list[dict[str, Any]]:
                     receipt.get(f"{stream}_sha256"),
                 )
     for path in sorted((root / "reports/review").glob("*.json")):
-        report = read_object(root, str(path))
+        report = read_optional(str(path))
         if not report.get("perspective"):
             continue
-        for i, ref in enumerate(report.get("reviewed_artifacts", [])):
+        reviewed = report.get("reviewed_artifacts", [])
+        for i, ref in enumerate(reviewed if isinstance(reviewed, list) else []):
             if isinstance(ref, dict) and isinstance(ref.get("path"), str):
                 add(
                     f"review:{path.stem}:{i}",

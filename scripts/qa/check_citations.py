@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Iterable
 
@@ -57,7 +58,7 @@ def load_tex_tree(main_path: Path, project_root: Path | None = None) -> tuple[li
     return list(source.files), [source.text]
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--tex")
@@ -68,7 +69,7 @@ def main() -> int:
     parser.add_argument("--evidence-registry")
     parser.add_argument("--require-verified-bibliography", action="store_true")
     parser.add_argument("--project-root", default=".")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     errors: list[str] = []

@@ -75,17 +75,41 @@ def _tool(root: Path, name: str, **arguments: Any) -> dict[str, Any]:
     return envelope.get("structuredContent") or {"errors": ["tool returned no structured content"]}
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def _rel_path(root: Path | None, path: Path) -> str:
+    if root is not None:
+        try:
+            return path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            pass
+    return path.as_posix()
+
+
+def _read_json(
+    path: Path,
+    *,
+    root: Path | None = None,
+    warnings: list[dict[str, str]] | None = None,
+    scope: str = "",
+) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    rel = _rel_path(root, path)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if warnings is not None:
+            warnings.append({"path": rel, "error": str(exc), "scope": scope})
         return {}
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        if warnings is not None:
+            warnings.append({"path": rel, "error": "expected a JSON object", "scope": scope})
+        return {}
+    return value
 
 
-def _receipts(root: Path) -> list[dict[str, Any]]:
+def _receipts(root: Path, warnings: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
     index_path = resolve_control_path(root, "run_index.json")
-    index = _read_json(index_path)
+    index = _read_json(index_path, root=root, warnings=warnings, scope="receipts")
     rows = []
     for entry in index.get("receipts", []) if isinstance(index.get("receipts"), list) else []:
         if not isinstance(entry, dict):
@@ -93,7 +117,10 @@ def _receipts(root: Path) -> list[dict[str, Any]]:
         receipt_path = (root / str(entry.get("receipt_path", ""))).resolve()
         if not mcp_server.is_within(receipt_path, root.resolve()):
             continue
-        receipt = _read_json(receipt_path)
+        before = len(warnings) if warnings is not None else 0
+        receipt = _read_json(receipt_path, root=root, warnings=warnings, scope="receipts")
+        if warnings is not None and len(warnings) > before:
+            continue
         rows.append({
             "receipt_id": entry.get("receipt_id"),
             "stage": entry.get("stage") or receipt.get("stage"),
@@ -107,12 +134,12 @@ def _receipts(root: Path) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: str(row.get("started_at") or ""))
 
 
-def _reviews(root: Path) -> list[dict[str, Any]]:
+def _reviews(root: Path, warnings: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
     rows = []
     for path in sorted((root / "reports" / "review").glob("*.json")):
         if not mcp_server.is_within(path.resolve(), root.resolve()):
             continue
-        report = _read_json(path)
+        report = _read_json(path, root=root, warnings=warnings, scope="reviews")
         if "perspective" not in report:
             continue
         rows.append({
@@ -190,15 +217,28 @@ def snapshot(root: Path) -> dict[str, Any]:
         figure_errors = [str(exc)]
     gates = [str(name).lower() for name in (state.get("gates_passed") or [])]
     blocked = str(state.get("first_blocked_gate") or "").lower()
-    receipts = _receipts(root)
-    reviews = _reviews(root)
+    warnings: list[dict[str, str]] = []
+    receipts = _receipts(root, warnings)
+    reviews = _reviews(root, warnings)
+    source_errors: list[str] = []
     try:
-        user_sources = source_catalog(root)
-        source_errors = []
+        user_sources = source_catalog(root, errors=source_errors)
     except (OSError, ValueError, TypeError) as exc:
         user_sources = []
-        source_errors = [str(exc)]
-    manifest = _read_json(resolve_control_path(root, "run_manifest.json"))
+        source_errors.append(str(exc))
+    manifest = _read_json(
+        resolve_control_path(root, "run_manifest.json"),
+        root=root,
+        warnings=warnings,
+        scope="manifest",
+    )
+    seen_paths = {item["path"] for item in warnings}
+    for err in source_errors:
+        if ": " in err:
+            err_path, err_msg = err.split(": ", 1)
+            if err_path and err_path not in seen_paths:
+                seen_paths.add(err_path)
+                warnings.append({"path": err_path, "error": err_msg, "scope": "sources"})
     control = manifest.get("control") if isinstance(manifest.get("control"), dict) else {}
     mode_history = [row for row in control.get("operator_mode_history", []) if isinstance(row, dict)]
     checkpoints: dict[str, dict[str, Any]] = {}
@@ -264,6 +304,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "figures": figures,
         "figure_errors": figure_errors,
         "source_errors": source_errors,
+        "warnings": warnings,
     }
 
 
@@ -468,19 +509,33 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"dashboard: {format % args}\n")
 
 
+def _validate_project(project: Path) -> Path | None:
+    resolved = project.resolve()
+    if not resolved.exists():
+        print(f"error: project directory does not exist: {resolved}", file=sys.stderr)
+        return None
+    if not resolved.is_dir():
+        print(f"error: project path is not a directory: {resolved}", file=sys.stderr)
+        return None
+    return resolved
+
+
 def serve(project: Path, port: int, host: str = "127.0.0.1") -> int:
+    resolved = _validate_project(project)
+    if resolved is None:
+        return 2
     allowed = os.environ.get(ALLOWED_ROOTS_ENV, "")
     roots = [Path(item).expanduser().resolve() for item in allowed.split(os.pathsep) if item.strip()]
-    if roots and project.resolve() not in roots:
+    if roots and resolved not in roots:
         print(
             f"refusing to serve {project}: not in {ALLOWED_ROOTS_ENV} "
             f"({allowed!r}); unset it to serve any single explicit project",
             file=sys.stderr,
         )
         return 2
-    Handler.root = project.resolve()
+    Handler.root = resolved
     server = ThreadingHTTPServer((host, port), Handler)
-    print(f"harness console: http://{host}:{server.server_address[1]}/  project={project}")
+    print(f"harness console: http://{host}:{server.server_address[1]}/  project={resolved}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -497,10 +552,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--snapshot", action="store_true", help="print one snapshot and exit")
     args = parser.parse_args(argv)
+    resolved = _validate_project(args.project)
+    if resolved is None:
+        return 2
     if args.snapshot:
-        print(json.dumps(snapshot(args.project.resolve()), ensure_ascii=False, indent=2))
+        print(json.dumps(snapshot(resolved), ensure_ascii=False, indent=2))
         return 0
-    return serve(args.project.resolve(), args.port, args.host)
+    return serve(resolved, args.port, args.host)
 
 
 if __name__ == "__main__":
