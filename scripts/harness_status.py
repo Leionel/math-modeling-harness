@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -201,6 +202,14 @@ def _review_view(state: Any) -> dict[str, Any]:
         return {"error": f"cannot summarize review evidence: {exc}", "perspectives": {}}
 
 
+_M1_GROUP_ORDER = (
+    "environment dependencies",
+    "official rules",
+    "model contract",
+    "human checkpoint",
+    "other",
+)
+
 _GATE_NEXT_ACTIONS: dict[str, str] = {
     "m1": "fill 00_PROJECT_BRIEF.md and .harness/authoring/model_contract.yaml, run `harness prepare M1`, then rerun `harness check M1`",
     "p1": "run a smoke execution with `harness execute --stage smoke -- <command>`, then rerun `harness check P1`",
@@ -212,17 +221,61 @@ _GATE_NEXT_ACTIONS: dict[str, str] = {
 }
 
 
-def _next_action(first_blocked: Any, pending: list[dict[str, Any]], stale: list[dict[str, Any]], review: dict[str, Any] | None = None) -> str:
+def _classify_m1_error(message: str) -> str:
+    lower = message.lower()
+    if any(token in lower for token in ("pyyaml", "jsonschema", "dependency", "verifier registry", "unavailable", "no module named", "install ")):
+        return "environment dependencies"
+    if any(token in lower for token in ("official_rule", "official rule", "official_submission_endpoint", "competition profile", "contest_safety", "profile")):
+        return "official rules"
+    if any(token in lower for token in ("model_contract", "evidence_registry", "research_basis", "validation", "contract")):
+        return "model contract"
+    if "checkpoint" in lower:
+        return "human checkpoint"
+    return "other"
+
+
+def _group_m1_blockers(errors: list[str]) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {name: [] for name in _M1_GROUP_ORDER}
+    for error in errors:
+        text = redact_text(str(error))
+        grouped[_classify_m1_error(text)].append(text)
+    return {name: items for name, items in grouped.items() if items}
+
+
+def _next_action(
+    first_blocked: Any,
+    pending: list[dict[str, Any]],
+    stale: list[dict[str, Any]],
+    review: dict[str, Any] | None = None,
+    *,
+    gate_reports: Mapping[str, Mapping[str, Any]] | None = None,
+    project_root: Path | None = None,
+) -> str:
     # The gate order keeps priority; review guidance is appended so an open
     # finding stays visible without outranking an earlier blocked gate.
+    proj_arg = f" --project {shlex.quote(str(project_root))}" if project_root is not None else ""
     primary: str | None = None
     if first_blocked:
         gate = first_blocked[0] if isinstance(first_blocked, (tuple, list)) else first_blocked
         gate_key = str(gate).lower()
-        primary = _GATE_NEXT_ACTIONS.get(
-            gate_key,
-            f"produce the missing evidence for {str(gate).upper()} and rerun `harness check {str(gate).upper()}`",
-        )
+        gate_label = str(gate).upper()
+        if gate_key == "m1" and isinstance(gate_reports, Mapping):
+            m1_report = gate_reports.get("m1")
+            m1_errors = list(m1_report.get("errors", [])) if isinstance(m1_report, Mapping) else []
+            grouped = _group_m1_blockers([str(err) for err in m1_errors])
+            if "environment dependencies" in grouped:
+                primary = f"install missing M1 environment dependencies (`harness doctor{proj_arg} --stage M1`)"
+            elif "model contract" in grouped:
+                primary = f"fill 00_PROJECT_BRIEF.md and compile the M1 model contract (`harness model{proj_arg}` and `harness prepare M1{proj_arg}`)"
+            elif "official rules" in grouped:
+                primary = f"update competition_profile.json with official rules, then run `harness check M1{proj_arg}`"
+            elif "human checkpoint" in grouped:
+                primary = f"approve the M1 human checkpoint (`harness checkpoint approve m1{proj_arg} --role <role> --decision approve`)"
+        if primary is None:
+            primary = _GATE_NEXT_ACTIONS.get(
+                gate_key,
+                f"produce the missing evidence for {gate_label} and rerun `harness check {gate_label}{proj_arg}`",
+            )
     elif stale:
         primary = "refresh or rerun stale artifacts, then recheck the first blocked Gate"
     elif pending:
@@ -458,7 +511,14 @@ def _v2_status(state: Any, *, ruleset: Mapping[str, Any] | None = None) -> dict[
         "readiness_diagnostics": diagnostics,
         "question_workbench": workbench,
         "failures_summary": _failures_summary(gate_reports, pending, receipts, dag, review),
-        "next_action": _next_action(first_blocked, pending, dag["stale_artifacts"], review),
+        "next_action": _next_action(
+            first_blocked,
+            pending,
+            dag["stale_artifacts"],
+            review,
+            gate_reports=gate_reports,
+            project_root=state.root,
+        ),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -657,6 +717,18 @@ def _human(report: Mapping[str, Any], *, show_all: bool = False) -> str:
         lines.append("errors:")
         lines.extend(f"  - {redact_text(str(error))}" for error in report["errors"])
     failures = report.get("failures_summary")
+    blocked = report.get("first_blocked_gate")
+    blocked_name = str(blocked[0] if isinstance(blocked, (tuple, list)) else blocked or "").lower()
+    gates_map = report.get("gates") if isinstance(report.get("gates"), Mapping) else {}
+    m1_report = gates_map.get("m1") if isinstance(gates_map, Mapping) else None
+    m1_errors = list(m1_report.get("errors", [])) if isinstance(m1_report, Mapping) else []
+    if blocked_name == "m1" and m1_errors:
+        grouped = _group_m1_blockers([str(err) for err in m1_errors])
+        lines.append(f"M1 prerequisites ({len(m1_errors)} blocker(s) in {len(grouped)} category(ies)):")
+        for category, items in grouped.items():
+            preview = items[0]
+            extra = f" (+{len(items) - 1} more)" if len(items) > 1 else ""
+            lines.append(f"  - {category} ({len(items)}): {preview}{extra}")
     if isinstance(failures, Mapping) and failures.get("count"):
         items = [item for item in failures.get("items", []) if isinstance(item, Mapping)]
         lines.append(f"failures summary: {failures['count']} actionable item(s)")

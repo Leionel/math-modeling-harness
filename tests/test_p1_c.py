@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -15,6 +16,7 @@ from harness_status import _failures_summary  # noqa: E402
 import mcp_server  # noqa: E402
 from qa.check_drawio_delivery import check_delivery  # noqa: E402
 from redaction import redact_text, redact_value  # noqa: E402
+from views import setup_card as setup_card_module  # noqa: E402
 from views.setup_card import build_setup_card  # noqa: E402
 
 
@@ -28,6 +30,32 @@ class P1CViewsAndBoundaryTest(unittest.TestCase):
             self.assertEqual(card["execution_policy"], "draft_only")
             self.assertTrue((project / ".harness" / "views" / "SETUP_CARD.md").is_file())
             self.assertIn("DRAFT ONLY", (project / ".harness" / "views" / "SETUP_CARD.md").read_text(encoding="utf-8"))
+
+    def test_setup_card_without_stage_aggregates_missing_capabilities_across_stages(self) -> None:
+        fake_capabilities = {
+            "stage": None,
+            "stages": {
+                "S0": {"status": "ready", "missing": []},
+                "M1": {"status": "ready", "missing": []},
+                "P1": {"status": "ready", "missing": []},
+                "P2": {"status": "ready", "missing": []},
+                "W1": {"status": "ready", "missing": []},
+                "W2": {"status": "blocked", "missing": ["latexmk", "pdfinfo"]},
+                "S1": {"status": "blocked", "missing": ["pdfinfo", "pdffonts"]},
+                "F1": {"status": "blocked", "missing": ["pdfinfo"]},
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix="setup-card-all-") as temp:
+            project = Path(temp)
+            with mock.patch.object(setup_card_module, "evaluate_capabilities", return_value=fake_capabilities):
+                card = build_setup_card(project, stage=None)
+            self.assertIsNone(card["capability_stage"])
+            self.assertEqual(card["capability_status"], "blocked (W2, S1, F1)")
+            self.assertEqual(card["capability_missing"], ["latexmk", "pdfinfo", "pdffonts"])
+            text = (project / ".harness" / "views" / "SETUP_CARD.md").read_text(encoding="utf-8")
+            self.assertNotIn("none reported", text)
+            self.assertIn("latexmk, pdfinfo, pdffonts", text)
+            self.assertIn("blocked (W2, S1, F1)", text)
 
     def test_failures_summary_is_a_derived_repair_view(self) -> None:
         summary = _failures_summary(

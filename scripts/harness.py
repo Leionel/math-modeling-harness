@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -182,6 +183,30 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return dict(value)
 
 
+def _available_competition_seeds() -> list[str]:
+    profiles_dir = REPO_ROOT / "competition_profiles"
+    if not profiles_dir.is_dir():
+        return []
+    seeds: set[str] = set()
+    for path in profiles_dir.iterdir():
+        if (
+            path.is_file()
+            and not path.name.startswith("_")
+            and path.suffix.lower() in {".yaml", ".yml"}
+        ):
+            seeds.add(path.stem)
+    return sorted(seeds)
+
+
+def _unknown_competition_message(selector: str) -> str:
+    seeds = _available_competition_seeds()
+    seed_list = ", ".join(seeds) if seeds else "(none found)"
+    return (
+        f"unknown competition seed {selector!r}; valid seeds: {seed_list}. "
+        "Pass an existing YAML file path or add --allow-custom-competition to create an inline custom seed."
+    )
+
+
 def _seed_path(selector: str) -> Path | None:
     candidate = Path(selector)
     if candidate.is_file():
@@ -194,11 +219,13 @@ def _seed_path(selector: str) -> Path | None:
     return None
 
 
-def _competition_seed(selector: str) -> tuple[dict[str, Any], str]:
+def _competition_seed(selector: str, *, allow_custom: bool = False) -> tuple[dict[str, Any], str]:
     path = _seed_path(selector)
     if path is not None:
         seed = _load_yaml(path)
         return seed, rel_path(path, REPO_ROOT)
+    if not allow_custom:
+        raise ValueError(_unknown_competition_message(selector))
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", selector).strip("-") or "custom"
     return {
         "profile_id": safe,
@@ -213,8 +240,8 @@ def _competition_seed(selector: str) -> tuple[dict[str, Any], str]:
     }, "inline seed"
 
 
-def _init_profile(selector: str) -> tuple[dict[str, Any], str]:
-    legacy_seed, source = _competition_seed(selector)
+def _init_profile(selector: str, *, allow_custom: bool = False) -> tuple[dict[str, Any], str]:
+    legacy_seed, source = _competition_seed(selector, allow_custom=allow_custom)
     profile, notes = canonicalize_competition_profile(legacy_seed, mode="pre_contest")
     # A maintainer YAML is a starting point, never an official rule snapshot.
     # Keep this explicit even when a seed happens to contain page limits.
@@ -241,11 +268,22 @@ def _init(args: argparse.Namespace) -> int:
         ]
         if existing:
             raise ValueError(f"project already contains Harness state ({', '.join(existing)}); use a new root or --force")
-    root.mkdir(parents=True, exist_ok=True)
-    profile, source = _init_profile(args.competition)
+    allow_custom = bool(getattr(args, "allow_custom_competition", False))
+    if _seed_path(args.competition) is None and not allow_custom:
+        message = _unknown_competition_message(args.competition)
+        payload = {
+            "ok": False,
+            "status": "error",
+            "errors": [message],
+            "valid_seeds": _available_competition_seeds(),
+        }
+        _emit(payload, machine=args.json, human=f"error: {message}")
+        return 1
+    profile, source = _init_profile(args.competition, allow_custom=allow_custom)
     overrides = _parse_overrides(args.override)
     # Resolve now so invalid/unsafe overrides fail before any file is written.
     resolve_profile(args.preset, overrides)
+    root.mkdir(parents=True, exist_ok=True)
     project_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", root.name).strip("-") or "math-project"
     project_id = f"{project_name}-{uuid.uuid4().hex[:8]}"
     run_id = f"run-{uuid.uuid4().hex[:12]}"
@@ -334,14 +372,18 @@ def _init(args: argparse.Namespace) -> int:
             force=args.force,
         )
     result = {"ok": True, "schema_version": "2.0", "project_root": str(root), "preset": args.preset, "competition": args.competition, "profile_status": "seed", "profile_source": source, "files": sorted(outputs), "human_surface": human_surface}
-    created_surface = list(human_surface.get("created", []))
+    created_surface = [
+        item for item in (human_surface.get("created") or human_surface.get("existing") or [])
+        if isinstance(item, str)
+    ]
     created_markdown = [path for path in created_surface if path.endswith(".md")]
     created_authoring = [path for path in created_surface if not path.endswith(".md")]
+    quoted_root = shlex.quote(str(root))
     human_lines = [
         f"initialized v2 project at {root}",
         f"preset: {args.preset}",
         f"competition profile: seed ({source})",
-        f"files: {', '.join(sorted(outputs))}",
+        f"state files: {', '.join(sorted(outputs))}",
     ]
     if created_markdown:
         human_lines.append(f"markdown drafts: {', '.join(created_markdown)}")
@@ -350,12 +392,13 @@ def _init(args: argparse.Namespace) -> int:
     if starter_files:
         human_lines.append(f"starter ({args.starter}): {', '.join(starter_files)}")
     human_lines.extend([
-        "next commands:",
-        f"  harness status --project {root}",
-        f"  harness prepare M1 --project {root}",
+        "next steps toward M1:",
+        f"  1. Review M1 prerequisites: harness status --project {quoted_root}",
+        f"  2. Author model decision & contract: harness model --project {quoted_root}  (and `harness prepare M1 --project {quoted_root}`)",
+        f"  3. Verify gate M1 after updating official rules, compiling the model contract, and approving M1: harness check M1 --project {quoted_root}",
     ])
     if args.starter == "minimal":
-        human_lines.append(f"  harness execute --project {root} --stage smoke -- python model.py --smoke")
+        human_lines.append(f"  4. Run minimal starter smoke execution: harness execute --project {quoted_root} --stage smoke -- python model.py --smoke")
     _emit(result, machine=args.json, human="\n".join(human_lines))
     return 0
 
@@ -737,13 +780,14 @@ def _model(args: argparse.Namespace) -> int:
             },
             "compile_hint": "When a machine consumer needs the decision, fill `.harness/authoring/model_contract.yaml` and run `harness model --compile`.",
         }
+    quoted_root = shlex.quote(str(root))
     human = (
         f"model contract compiled\nsource: {result.get('source')}\noutput: {result.get('output')}"
         if args.compile else
         "model authoring template prepared\nread: 01_RESEARCH_NOTES.md\n"
         "write rationale: 02_MODEL_DECISION.md\n"
         "write machine source: .harness/authoring/model_contract.yaml\n"
-        "next: harness model --project '<PROJECT_ROOT>' --compile\n"
+        f"next: harness model --project {quoted_root} --compile\n"
         "template creation does not establish model readiness"
     )
     _emit(result, machine=args.json, human=human)
@@ -1126,10 +1170,17 @@ def _setup(args: argparse.Namespace) -> int:
     root = _project(args)
     card = build_setup_card(root, manifest=args.manifest, stage=args.stage)
     result = {"ok": True, **card}
+    missing = card.get("capability_missing") or []
+    human = "\n".join([
+        f"setup card (draft only): {card['output']}",
+        f"stage status: {card.get('capability_status') or 'not selected'}",
+        f"missing capabilities: {', '.join(str(item) for item in missing) or 'none'}",
+        f"confirmation required: {card['requires_user_confirmation']}",
+    ])
     _emit(
         result,
         machine=args.json,
-        human=f"setup card (draft only): {card['output']}\nconfirmation required: {card['requires_user_confirmation']}",
+        human=human,
     )
     return 0
 
@@ -1206,7 +1257,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     init = sub.add_parser("init", help="create a new v2 project")
     _add_common(init)
-    init.add_argument("--competition", required=True, help="competition seed name or YAML path")
+    seeds = _available_competition_seeds()
+    seed_help = f" ({', '.join(seeds)})" if seeds else ""
+    init.add_argument("--competition", required=True, help=f"competition seed name{seed_help} or YAML path")
+    init.add_argument(
+        "--allow-custom-competition",
+        action="store_true",
+        help="allow creating an inline custom seed when --competition does not match a shipped seed or YAML file",
+    )
     init.add_argument("--preset", choices=PRESETS, default="research")
     init.add_argument("--starter", choices=STARTER_TEMPLATES, default=None, help="scaffold an offline runnable starter template")
     init.add_argument("--override", action="append", default=[])

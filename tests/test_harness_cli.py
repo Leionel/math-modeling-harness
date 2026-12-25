@@ -329,6 +329,82 @@ class HarnessCliTest(unittest.TestCase):
         self.assertIn("AI usage is explicitly and consistently declared (current: `unknown`)", checklist)
         self.assertIn("does not assert submission readiness", checklist)
 
+    def test_init_help_lists_public_competition_seeds(self) -> None:
+        help_res = self.run_cli("init", "--help")
+        self.assertEqual(help_res.returncode, 0, help_res.stdout + help_res.stderr)
+        for seed in ("apmcm", "cumcm", "mcm_icm"):
+            self.assertIn(seed, help_res.stdout)
+        self.assertNotIn("_base_cumcm", help_res.stdout)
+        self.assertIn("--allow-custom-competition", help_res.stdout)
+
+    def test_init_rejects_unknown_competition_and_supports_custom_flag(self) -> None:
+        rejected = self.run_cli("init", "--project", str(self.project), "--competition", "bogus")
+        self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+        self.assertFalse(self.project.exists(), "invalid competition must not create project directory")
+        for token in ("apmcm", "cumcm", "mcm_icm", "--allow-custom-competition"):
+            self.assertIn(token, rejected.stdout)
+
+        rejected_json = self.run_cli("init", "--project", str(self.project), "--competition", "bogus", "--json")
+        self.assertEqual(rejected_json.returncode, 1, rejected_json.stdout + rejected_json.stderr)
+        self.assertFalse(self.project.exists())
+        payload = json.loads(rejected_json.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["valid_seeds"], ["apmcm", "cumcm", "mcm_icm"])
+
+        allowed = self.run_cli(
+            "init", "--project", str(self.project), "--competition", "custom_contest",
+            "--allow-custom-competition", "--json",
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+        self.assertEqual(json.loads(allowed.stdout)["profile_source"], "inline seed")
+        self.assertTrue((self.project / "run_manifest.json").is_file())
+
+    def test_init_human_output_lists_authoring_files_and_m1_steps(self) -> None:
+        project_with_space = Path(self.temp.name) / "team project"
+        res = self.run_cli("init", "--project", str(project_with_space), "--competition", "mcm_icm")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for filename in ("00_PROJECT_BRIEF.md", "01_RESEARCH_NOTES.md", "02_MODEL_DECISION.md", "03_SOLUTION_REPORT.md"):
+            self.assertIn(filename, res.stdout)
+        self.assertIn("next steps toward M1:", res.stdout)
+        self.assertIn("1.", res.stdout)
+        self.assertIn("2.", res.stdout)
+        self.assertIn("3.", res.stdout)
+        self.assertIn(str(project_with_space.resolve()), res.stdout)
+
+    def test_status_groups_m1_blockers_and_prints_concrete_next_command(self) -> None:
+        self.init(competition="mcm_icm")
+        status = self.run_cli("status", "--project", str(self.project))
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        self.assertIn("M1 prerequisites", status.stdout)
+        self.assertIn("official rules", status.stdout)
+        self.assertIn("model contract", status.stdout)
+        self.assertIn("human checkpoint", status.stdout)
+        self.assertIn(f"harness model --project {self.project.resolve()}", status.stdout)
+        self.assertNotIn("produce the missing evidence for M1", status.stdout)
+
+    def test_model_human_output_uses_resolved_project_path(self) -> None:
+        project_with_space = Path(self.temp.name) / "model proj"
+        init_res = self.run_cli("init", "--project", str(project_with_space), "--competition", "mcm_icm", "--json")
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        res = self.run_cli("model", "--project", str(project_with_space))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("<PROJECT_ROOT>", res.stdout)
+        self.assertIn(f"harness model --project '{project_with_space.resolve()}' --compile", res.stdout)
+
+    def test_setup_without_stage_reports_aggregated_capabilities(self) -> None:
+        self.init(competition="mcm_icm")
+        setup_json = self.run_cli("setup", "--project", str(self.project), "--json")
+        self.assertEqual(setup_json.returncode, 0, setup_json.stdout + setup_json.stderr)
+        payload = json.loads(setup_json.stdout)
+        self.assertIsNone(payload["capability_stage"])
+        self.assertIn(payload["capability_status"] is not None, (True,))
+        self.assertNotEqual(payload["capability_status"], "not selected")
+        card_text = (self.project / ".harness" / "views" / "SETUP_CARD.md").read_text(encoding="utf-8")
+        self.assertNotIn("none reported", card_text)
+        self.assertIn("stage readiness:", card_text)
+        if payload["capability_missing"]:
+            self.assertIn(payload["capability_missing"][0], card_text)
+
 
 if __name__ == "__main__":
     unittest.main()

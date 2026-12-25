@@ -57,6 +57,39 @@ def build_setup_card(root: Path, *, manifest: str | None = None, stage: str | No
         required_human = []
     profile_ref = value.get("competition_profile_ref", {}) if isinstance(value, Mapping) else {}
     profile_ref_id = profile_ref.get("profile_id") if isinstance(profile_ref, Mapping) else None
+    selected_stage = capabilities.get("stage")
+    stages_map = capabilities.get("stages", {}) if isinstance(capabilities.get("stages"), Mapping) else {}
+    capability_stages = {
+        name: {
+            "status": stages_map[name].get("status"),
+            "missing": list(stages_map[name].get("missing", [])),
+        }
+        for name in STAGES
+        if isinstance(stages_map.get(name), Mapping)
+    }
+    if selected_stage:
+        stage_info = capability_stages.get(selected_stage, {})
+        capability_status = stage_info.get("status")
+        capability_missing = list(stage_info.get("missing", []))
+    else:
+        blocked_stages = [
+            name for name, info in capability_stages.items()
+            if info.get("status") != "ready"
+        ]
+        seen_missing: set[str] = set()
+        capability_missing = []
+        for info in capability_stages.values():
+            for item in info.get("missing", []):
+                text = str(item)
+                if text not in seen_missing:
+                    seen_missing.add(text)
+                    capability_missing.append(text)
+        if not capability_stages:
+            capability_status = None
+        elif blocked_stages:
+            capability_status = f"blocked ({', '.join(blocked_stages)})"
+        else:
+            capability_status = "ready"
     card: dict[str, Any] = {
         "status": "draft",
         "execution_policy": "draft_only",
@@ -70,9 +103,10 @@ def build_setup_card(root: Path, *, manifest: str | None = None, stage: str | No
         "profile": rel_path(profile_path, project_root) if profile_path and profile_path.is_file() else None,
         "required_human_stages": [str(item) for item in required_human if isinstance(item, str)],
         "ai_usage_state": value.get("ai_usage_state", "unknown") if value else "unknown",
-        "capability_stage": capabilities.get("stage"),
-        "capability_status": capabilities["stages"].get(capabilities.get("stage"), {}).get("status") if capabilities.get("stage") else None,
-        "capability_missing": capabilities["stages"].get(capabilities.get("stage"), {}).get("missing", []) if capabilities.get("stage") else [],
+        "capability_stage": selected_stage,
+        "capability_status": capability_status,
+        "capability_missing": capability_missing,
+        "capability_stages": capability_stages,
         "planned_actions": [
             "Review the project/profile fields and stage capability report.",
             "Confirm these values before using the card to configure DSH.",
@@ -109,7 +143,17 @@ def render_setup_card(card: Mapping[str, Any]) -> str:
         "",
         f"- requested stage: `{card.get('stage') or 'all'}`",
         f"- stage status: `{card.get('capability_status') or 'not selected'}`",
-        f"- missing capabilities: {', '.join(str(item) for item in missing) or 'none reported'}",
+        f"- missing capabilities: {', '.join(str(item) for item in missing) or 'none'}",
+    ]
+    capability_stages = card.get("capability_stages")
+    if card.get("stage") is None and isinstance(capability_stages, Mapping) and capability_stages:
+        stage_summary = ", ".join(
+            f"{name}={info.get('status', 'unknown')}"
+            for name, info in capability_stages.items()
+            if isinstance(info, Mapping)
+        )
+        lines.append(f"- stage readiness: {stage_summary}")
+    lines.extend([
         "",
         "## Confirmation checklist",
         "",
@@ -120,7 +164,7 @@ def render_setup_card(card: Mapping[str, Any]) -> str:
         "",
         "## Planned actions (not executed)",
         "",
-    ]
+    ])
     lines.extend(f"{index}. {action}" for index, action in enumerate(card.get("planned_actions", []), start=1))
     lines.extend(["", f"_Boundary: {card.get('boundary')}_", ""])
     return "\n".join(lines)
