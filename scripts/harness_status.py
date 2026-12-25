@@ -324,10 +324,11 @@ def _readiness_diagnostics(
             "path": rel_path(state.profile_path, state.root),
         })
     for row in pending:
+        stage_label = str(row.get("stage") or "<STAGE>").upper()
         result["human_decisions"].append({
             "stage": row.get("stage"),
             "message": "human checkpoint is pending",
-            "next_action": "obtain the named human review, then record its decision with `harness checkpoint approve --help`",
+            "next_action": f"obtain the named human review, then run `harness gate approve {stage_label} --role <role>`",
         })
     if first_blocked is not None:
         gate_errors = list(gate_reports[first_blocked].get("errors", []))

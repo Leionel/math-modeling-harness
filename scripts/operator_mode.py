@@ -36,6 +36,28 @@ def declared_mode(manifest: Any) -> str | None:
     return value if value in OPERATOR_MODES else None
 
 
+def get_operator_mode(root: Path) -> dict[str, Any]:
+    """Read the declared operator mode and its change history without modifying files."""
+
+    manifest_path = resolve_manifest_path(root)
+    manifest = load_structured(manifest_path)
+    if not isinstance(manifest, dict):
+        raise ValueError("run manifest must be an object")
+    if manifest.get("schema_version") != "2.0":
+        raise ValueError("mode requires a v2 run manifest")
+    control = manifest.get("control")
+    if control is not None and not isinstance(control, dict):
+        raise ValueError("run_manifest.control must be an object")
+    history = control.get("operator_mode_history", []) if isinstance(control, dict) else []
+    if not isinstance(history, list):
+        raise ValueError("run_manifest.control.operator_mode_history must be an array")
+    return {
+        "operator_mode": declared_mode(manifest),
+        "operator_mode_history": list(history),
+        "mode_changes": len(history),
+    }
+
+
 def set_operator_mode(root: Path, mode: str, *, set_by: str) -> dict[str, Any]:
     if mode not in OPERATOR_MODES:
         raise ValueError("operator mode must be auto or accept-edits")
