@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -111,13 +112,72 @@ def human_confirmed_checkpoints(rows: Any, stage: str) -> list[Mapping[str, Any]
     ]
 
 
+def _ensure_private_lock_dir(path: Path, uid: int) -> Path:
+    """Create ``path`` as 0700 if missing and verify it is a user-owned 0700 directory."""
+
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"lock directory is not a regular directory: {path}")
+    if st.st_uid != uid:
+        raise PermissionError(f"lock directory is not owned by uid {uid}: {path}")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise PermissionError(
+            f"lock directory must have mode 0700, got {stat.S_IMODE(st.st_mode):04o}: {path}"
+        )
+    return path
+
+
+def _resolve_lock_dir() -> Path:
+    """Return a user-private directory for harness lock files."""
+
+    if os.name == "nt":
+        lock_dir = Path(tempfile.gettempdir()) / "math-harness-locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        return lock_dir
+
+    uid = os.getuid()
+    raw_xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if raw_xdg:
+        xdg_path = Path(raw_xdg)
+        if xdg_path.is_absolute():
+            try:
+                st = os.lstat(xdg_path)
+            except OSError:
+                st = None
+            if (
+                st is not None
+                and stat.S_ISDIR(st.st_mode)
+                and st.st_uid == uid
+                and stat.S_IMODE(st.st_mode) == 0o700
+            ):
+                return _ensure_private_lock_dir(xdg_path / "math-harness-locks", uid)
+
+    return _ensure_private_lock_dir(Path(tempfile.gettempdir()) / f"math-harness-locks-{uid}", uid)
+
+
 @contextmanager
 def exclusive_path_lock(path: Path) -> Iterator[None]:
     """Serialize small control-file mutations without adding project artifacts."""
 
     key = hashlib.sha256(str(path.resolve()).casefold().encode("utf-8")).hexdigest()
-    lock_path = Path(tempfile.gettempdir()) / f"math-harness-{key}.lock"
-    handle = lock_path.open("a+b")
+    lock_path = _resolve_lock_dir() / f"math-harness-{key}.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if os.name != "nt":
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise PermissionError(f"lock path is not a regular file: {lock_path}")
+            if st.st_uid != os.getuid():
+                raise PermissionError(f"lock file is not owned by current user: {lock_path}")
+        handle = os.fdopen(fd, "r+b")
+    except Exception:
+        os.close(fd)
+        raise
     try:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
