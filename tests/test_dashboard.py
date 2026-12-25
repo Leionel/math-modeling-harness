@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -256,6 +259,201 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("refusing to serve", result.stderr)
+
+    def test_cli_rejects_missing_or_non_directory_project(self) -> None:
+        missing = Path(self.temp.name) / "does-not-exist"
+        file_path = Path(self.temp.name) / "not-a-dir.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        self.addCleanup(file_path.unlink)
+        for flag in ([], ["--snapshot"]):
+            for target, snippet in [(missing, "does not exist"), (file_path, "not a directory")]:
+                with self.subTest(target=target.name, flag=flag):
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "dashboard" / "server.py"), "--project", str(target), *flag],
+                        text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(snippet, result.stderr)
+
+    def test_corrupt_review_and_run_index_record_warnings_and_preserve_healthy_sources(self) -> None:
+        baseline = console.snapshot(self.project)
+        healthy_source_count = len(baseline["user_sources"])
+        self.assertGreater(healthy_source_count, 0)
+        self.assertEqual(baseline["warnings"], [])
+
+        review_dir = self.project / "reports" / "review"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        good_review = review_dir / "good.json"
+        bad_review = review_dir / "bad.json"
+        good_review.write_text(
+            json.dumps({
+                "perspective": "methodology",
+                "independence_level": "independent",
+                "verdict": "pass",
+                "reviewed_at": "2026-09-20T00:00:00+00:00",
+                "findings": [],
+            }),
+            encoding="utf-8",
+        )
+        bad_review.write_text("{broken json", encoding="utf-8")
+        self.addCleanup(lambda: (good_review.unlink(missing_ok=True), bad_review.unlink(missing_ok=True)))
+
+        index_path = console.resolve_control_path(self.project, "run_index.json")
+        original_index = index_path.read_bytes() if index_path.exists() else None
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text("{not valid json", encoding="utf-8")
+        def restore_index() -> None:
+            if original_index is None:
+                index_path.unlink(missing_ok=True)
+            else:
+                index_path.write_bytes(original_index)
+        self.addCleanup(restore_index)
+
+        snap = console.snapshot(self.project)
+        self.assertGreaterEqual(len(snap["user_sources"]), healthy_source_count)
+        self.assertEqual([r["perspective"] for r in snap["reviews"]], ["methodology"])
+        warning_paths = {w["path"] for w in snap["warnings"]}
+        self.assertIn("reports/review/bad.json", warning_paths)
+        rel_index = index_path.resolve().relative_to(self.project.resolve()).as_posix()
+        self.assertIn(rel_index, warning_paths)
+        self.assertTrue(any("reports/review/bad.json" in err for err in snap["source_errors"]))
+        self.assertTrue(any(rel_index in err for err in snap["source_errors"]))
+
+    def test_inspector_heading_escapes_html_metacharacters(self) -> None:
+        status, page_bytes = self.get("/")
+        self.assertEqual(status, 200)
+        page = page_bytes.decode("utf-8")
+        self.assertIn('<h2>${esc(title)}</h2>', page)
+        self.assertNotIn('<h2>${title}</h2>', page)
+
+        node = shutil.which("node")
+        if not node:
+            return
+
+        _, outcomes_bytes = self.get("/outcomes.js")
+        outcomes_js = outcomes_bytes.decode("utf-8")
+        script_match = re.search(r"<script>(.*)</script>", page, re.DOTALL)
+        self.assertIsNotNone(script_match, "inline dashboard script not found")
+        index_js = script_match.group(1)
+
+        marker = 'q1<span data-xss-canary="1">ok</span>'
+        fig_marker = 'fig1<span data-xss-canary="1">ok</span>'
+        driver = """
+const vm = require("node:vm");
+const payload = JSON.parse(process.argv[1]);
+const elements = Object.create(null);
+const el = (id) => (elements[id] ||= {
+  id, innerHTML: "", textContent: "", style: {}, dataset: {},
+  setAttribute() {}, getAttribute() { return ""; },
+  insertAdjacentHTML() {}, querySelectorAll() { return []; },
+});
+const ctx = {
+  console, JSON, String, Number, Boolean, Array, Object, Date, Error, RegExp, Math, Promise,
+  encodeURIComponent,
+  setInterval: () => 0,
+  clearInterval: () => {},
+  fetch: () => new Promise(() => {}),
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  localStorage: { getItem: () => null, setItem() {} },
+  navigator: { clipboard: { writeText: async () => {} } },
+  URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+  document: {
+    documentElement: { lang: "", dataset: {} },
+    getElementById: el,
+    addEventListener() {},
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(payload.outcomesJs, ctx);
+vm.runInContext(payload.indexJs, ctx);
+const result = vm.runInContext(`
+  data = {
+    question_workbench: {
+      questions: [{
+        question_id: ${JSON.stringify(payload.marker)},
+        task: "Test task",
+        models: [],
+        executed_outputs: [],
+        validation_obligations: [],
+        writer_eligibility: "blocked",
+        writer_limits: [],
+        paper_locations: [],
+      }],
+      paper_binding: { status: "unverified" },
+    },
+    figures: [{
+      figure_id: ${JSON.stringify(payload.figMarker)},
+      kind: "data",
+      message: "Test figure",
+      question_ids: [],
+      caption: "",
+      review_status: "pending",
+      qa_status: "pending",
+      previews: [],
+      brief_exists: false,
+    }],
+    user_sources: [{ source_id: "src1", path: "a.yaml", freshness: "current" }],
+    sources: [],
+  };
+  selection = { kind: "question", id: ${JSON.stringify(payload.marker)} };
+  inspect();
+  const questionHtml = $("inspector").innerHTML;
+  selection = { kind: "figure", id: ${JSON.stringify(payload.figMarker)} };
+  inspect();
+  const figureHtml = $("inspector").innerHTML;
+  lang = "en";
+  selection = { kind: "source", id: "src1" };
+  inspect();
+  const sourceHtml = $("inspector").innerHTML;
+  ({ questionHtml, figureHtml, sourceHtml });
+`, ctx);
+process.stdout.write(JSON.stringify(result));
+"""
+        proc = subprocess.run(
+            [node, "-e", driver, json.dumps({
+                "outcomesJs": outcomes_js,
+                "indexJs": index_js,
+                "marker": marker,
+                "figMarker": fig_marker,
+            })],
+            text=True, capture_output=True, encoding="utf-8", check=True,
+        )
+        rendered = json.loads(proc.stdout)
+
+        class _FirstH2Parser(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__(convert_charrefs=True)
+                self.in_h2 = False
+                self.done = False
+                self.nested_tags: list[str] = []
+                self.text_parts: list[str] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                if self.done:
+                    return
+                if tag == "h2" and not self.in_h2:
+                    self.in_h2 = True
+                elif self.in_h2:
+                    self.nested_tags.append(tag)
+
+            def handle_endtag(self, tag: str) -> None:
+                if self.in_h2 and tag == "h2":
+                    self.in_h2 = False
+                    self.done = True
+
+            def handle_data(self, chunk: str) -> None:
+                if self.in_h2:
+                    self.text_parts.append(chunk)
+
+        for key, expected_text in [
+            ("questionHtml", '<SPAN DATA-XSS-CANARY="1">OK</SPAN>'),
+            ("figureHtml", fig_marker),
+            ("sourceHtml", "Source & version"),
+        ]:
+            parser = _FirstH2Parser()
+            parser.feed(rendered[key])
+            self.assertEqual(parser.nested_tags, [], f"unexpected HTML tags parsed in {key}: {rendered[key]}")
+            self.assertIn(expected_text, "".join(parser.text_parts))
 
 
 if __name__ == "__main__":

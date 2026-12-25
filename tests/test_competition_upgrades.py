@@ -16,11 +16,13 @@ import hashlib
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from qa.check_math_semantics import evaluate_text_semantics  # noqa: E402
 from qa.validate_contracts import _validate_document  # noqa: E402
 from qa.check_math_writing import evaluate_math_writing  # noqa: E402
 from test_p0_harness import P0HarnessTest, file_ref, read_json, write_json  # noqa: E402
@@ -418,6 +420,95 @@ class CompetitionUpgradeTest(unittest.TestCase):
             (project / "abstract.txt").write_text("总成本为 42.35 百万元。\n", encoding="utf-8")
             result = self.run_semantics(project, "--frozen-results", "frozen_results.json", "--abstract", "abstract.txt")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unit_scale_duplicate_and_suffix_display_values_preserve_order(self) -> None:
+        frozen = {
+            "results": [
+                {"result_id": "R-1", "unit": "CNY", "display_value": "42.35", "display_label": "百万元"},
+                {"result_id": "R-2", "unit": "CNY", "display_value": "42.35", "display_label": "亿元"},
+                {"result_id": "R-3", "unit": "CNY", "display_value": "2.35", "display_label": "百万元"},
+            ]
+        }
+        texts = {
+            "abstract": "摘要：总成本为 42.35 万元。",
+            "paper": "正文：复核值为 42.35 万元，且子项为 2.35 RMB。",
+        }
+        errors = evaluate_text_semantics(base_contract(), frozen, texts)
+        self.assertEqual(
+            errors,
+            [
+                "abstract presents result R-1 value 42.35 with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-1 value 42.35 with '万元' but the frozen presentation declares '百万元'",
+                "abstract presents result R-2 value 42.35 with '万元' but the frozen presentation declares '亿元'",
+                "paper presents result R-2 value 42.35 with '万元' but the frozen presentation declares '亿元'",
+                "abstract presents result R-3 value 2.35 with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-3 value 2.35 with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-3 value 2.35 with 'RMB' but the frozen presentation declares '百万元'",
+            ],
+        )
+
+    def test_unit_scale_greedy_boundaries_and_trailing_whitespace(self) -> None:
+        frozen = {
+            "results": [
+                {"result_id": "R-EXACT", "unit": "CNY", "display_value": "42.35", "display_label": "百万元"},
+                {"result_id": "R-SPACE", "unit": "CNY", "display_value": "99.10 ", "display_label": "百万元"},
+            ]
+        }
+        non_matching_texts = {
+            "paper": (
+                "约 42.35 万元左右，折合 42.35 百万元的预算，记为 42.35 CNYX 与 42.35 million_CNY_extra；"
+                "无空格 99.10万元，制表符 99.10\t万元。"
+            )
+        }
+        self.assertEqual(evaluate_text_semantics(base_contract(), frozen, non_matching_texts), [])
+
+        matching_texts = {
+            "paper": "实测 42.35 万元。另计 42.35 million_CNY, 99.10 万元，以及 99.10   RMB。"
+        }
+        errors = evaluate_text_semantics(base_contract(), frozen, matching_texts)
+        self.assertEqual(
+            errors,
+            [
+                "paper presents result R-EXACT value 42.35 with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-EXACT value 42.35 with 'million_CNY' but the frozen presentation declares '百万元'",
+                "paper presents result R-SPACE value 99.10  with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-SPACE value 99.10  with 'RMB' but the frozen presentation declares '百万元'",
+            ],
+        )
+
+    def test_text_semantics_single_pass_no_per_row_regex_compile_and_large_table(self) -> None:
+        contract = base_contract()
+        contract["models"][0]["identity"] = {
+            "canonical_name": "Mean-CVaR",
+            "forbidden_aliases": ["Mean-Variance"],
+        }
+        frozen = {
+            "results": [
+                {
+                    "result_id": f"R-{idx:03d}",
+                    "unit": "CNY",
+                    "display_value": f"{100 + idx}.25",
+                    "display_label": "百万元",
+                }
+                for idx in range(300)
+            ]
+        }
+        texts = {
+            "abstract": "We report a Mean-Variance benchmark with 100.25 万元.",
+            "paper": ("常规说明文本。" * 500) + " 最终总成本为 399.25 亿元，且宣称得到 global optimum。",
+        }
+        with patch("qa.check_math_semantics.re.compile", side_effect=AssertionError("re.compile must not be called per row")):
+            errors = evaluate_text_semantics(contract, frozen, texts)
+        self.assertEqual(len(errors), 4)
+        self.assertIn("forbidden model alias 'Mean-Variance'", errors[0])
+        self.assertIn("global-optimality language found in paper ('global optimum')", errors[1])
+        self.assertEqual(
+            errors[2:],
+            [
+                "abstract presents result R-000 value 100.25 with '万元' but the frozen presentation declares '百万元'",
+                "paper presents result R-299 value 399.25 with '亿元' but the frozen presentation declares '百万元'",
+            ],
+        )
 
     # --- frozen value domain -------------------------------------------------
 

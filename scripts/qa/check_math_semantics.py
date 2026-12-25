@@ -19,6 +19,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,11 @@ RISK_FAMILY_RE = re.compile(r"cvar|mean[- ]?variance|markowitz|conditional\s+val
 CHOLESKY_RE = re.compile(r"cholesky", re.IGNORECASE)
 OPTIMALITY_EVIDENCE_RE = re.compile(r"gap|bound|optimal", re.IGNORECASE)
 GLOBAL_OPTIMUM_TOKENS = ("全局最优", "全局最优解", "global optimum", "global optimal", "globally optimal")
+GLOBAL_OPTIMUM_FOLDED = tuple((token, token.casefold()) for token in GLOBAL_OPTIMUM_TOKENS)
 MONEY_SCALE_TOKENS = ("百万元", "千万元", "万元", "亿元", "元", "million_CNY", "CNY", "RMB")
+MONEY_SCALE_TOKEN_RE = re.compile(
+    "|".join(re.escape(token) for token in sorted(MONEY_SCALE_TOKENS, key=len, reverse=True))
+)
 PSD_TOLERANCE = -1e-9
 
 
@@ -272,6 +277,17 @@ def _has_optimality_evidence(contract: dict[str, Any]) -> bool:
     return False
 
 
+def _matches_greedy_unit_boundary(text: str, token: str, end: int) -> bool:
+    """Return True if matching `([A-Za-z_]+|[一-鿿]{1,4})` at token start ends at `end`."""
+
+    if end >= len(text):
+        return True
+    next_char = text[end]
+    if token.isascii():
+        return not ("A" <= next_char <= "Z" or "a" <= next_char <= "z" or next_char == "_")
+    return len(token) >= 4 or not ("\u4e00" <= next_char <= "\u9fff")
+
+
 def evaluate_text_semantics(
     contract: dict[str, Any],
     frozen: dict[str, Any] | None,
@@ -283,6 +299,8 @@ def evaluate_text_semantics(
     if not texts:
         return errors
 
+    folded_texts = {label: text.casefold() for label, text in texts.items()}
+
     for model in contract.get("models", []):
         if not isinstance(model, dict):
             continue
@@ -290,19 +308,25 @@ def evaluate_text_semantics(
         if not isinstance(identity, dict):
             continue
         canonical = str(identity.get("canonical_name", ""))
-        for label, text in texts.items():
-            folded = text.casefold()
-            for alias in identity.get("forbidden_aliases", []):
-                if isinstance(alias, str) and alias and alias.casefold() in folded:
+        aliases = [
+            (alias, alias.casefold())
+            for alias in identity.get("forbidden_aliases", [])
+            if isinstance(alias, str) and alias
+        ]
+        if not aliases:
+            continue
+        for label, folded in folded_texts.items():
+            for alias, folded_alias in aliases:
+                if folded_alias in folded:
                     errors.append(
                         f"{label} uses forbidden model alias {alias!r}; the contract canonical name is {canonical!r}"
                     )
 
     optimum_hits = [
         (label, token)
-        for label, text in texts.items()
-        for token in GLOBAL_OPTIMUM_TOKENS
-        if token.casefold() in text.casefold()
+        for label, folded in folded_texts.items()
+        for token, folded_token in GLOBAL_OPTIMUM_FOLDED
+        if folded_token in folded
     ]
     if optimum_hits and not _has_optimality_evidence(contract):
         labels = ", ".join(f"{label} ({token!r})" for label, token in optimum_hits)
@@ -312,7 +336,10 @@ def evaluate_text_semantics(
         )
 
     if isinstance(frozen, dict):
-        for row in frozen.get("results", []):
+        rows_by_core: dict[str, list[tuple[int, Any, str, str, str, str]]] = {}
+        core_lengths: set[int] = set()
+        whitespace_rows: list[tuple[int, Any, str, str, str]] = []
+        for row_index, row in enumerate(frozen.get("results", [])):
             if not isinstance(row, dict):
                 continue
             display_label = row.get("display_label") or row.get("display_unit")
@@ -321,19 +348,63 @@ def evaluate_text_semantics(
                 continue
             declared = str(display_label)
             canonical_unit = str(row.get("unit", ""))
-            unit_pattern = re.compile(re.escape(display) + r"\s*([A-Za-z_]+|[一-鿿]{1,4})")
+            result_id = row.get("result_id")
+            core = display.rstrip()
+            if core:
+                trailing_ws = display[len(core):]
+                rows_by_core.setdefault(core, []).append(
+                    (row_index, result_id, display, trailing_ws, declared, canonical_unit)
+                )
+                core_lengths.add(len(core))
+            else:
+                whitespace_rows.append((row_index, result_id, display, declared, canonical_unit))
+
+        if rows_by_core or whitespace_rows:
+            sorted_lengths = tuple(core_lengths)
+            row_errors: dict[int, list[str]] = {}
             for label, text in texts.items():
-                for match in unit_pattern.finditer(text):
-                    token = match.group(1)
-                    if token in MONEY_SCALE_TOKENS and token != declared and token != canonical_unit:
-                        errors.append(
-                            f"{label} presents result {row.get('result_id')} value {display} with {token!r} "
-                            f"but the frozen presentation declares {declared!r}"
-                        )
+                for match in MONEY_SCALE_TOKEN_RE.finditer(text):
+                    token = match.group(0)
+                    if not _matches_greedy_unit_boundary(text, token, match.end()):
+                        continue
+                    token_start = match.start()
+                    ws_start = token_start
+                    while ws_start > 0 and text[ws_start - 1].isspace():
+                        ws_start -= 1
+
+                    for length in sorted_lengths:
+                        if ws_start < length:
+                            continue
+                        matched_rows = rows_by_core.get(text[ws_start - length : ws_start])
+                        if not matched_rows:
+                            continue
+                        for row_index, result_id, display, trailing_ws, declared, canonical_unit in matched_rows:
+                            if trailing_ws and (
+                                ws_start + len(trailing_ws) > token_start
+                                or text[ws_start : ws_start + len(trailing_ws)] != trailing_ws
+                            ):
+                                continue
+                            if token != declared and token != canonical_unit:
+                                row_errors.setdefault(row_index, []).append(
+                                    f"{label} presents result {result_id} value {display} with {token!r} "
+                                    f"but the frozen presentation declares {declared!r}"
+                                )
+
+                    if whitespace_rows:
+                        ws_slice = text[ws_start:token_start]
+                        for row_index, result_id, display, declared, canonical_unit in whitespace_rows:
+                            if display in ws_slice and token != declared and token != canonical_unit:
+                                row_errors.setdefault(row_index, []).append(
+                                    f"{label} presents result {result_id} value {display} with {token!r} "
+                                    f"but the frozen presentation declares {declared!r}"
+                                )
+
+            for row_index in sorted(row_errors):
+                errors.extend(row_errors[row_index])
     return errors
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--frozen-results")
@@ -343,7 +414,7 @@ def main() -> int:
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--require-objective-contract", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     contract_path = resolve_path(args.model_contract, root).resolve()
