@@ -195,6 +195,36 @@
       .inspector h2 {
         margin-bottom: 20px;
       }
+      .inspector-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+      .inspector-head h2 {
+        margin-bottom: 0;
+      }
+      .inspector-close {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        flex-shrink: 0;
+      }
+      .inspector-close kbd {
+        font:
+          10px/1.2 "Cascadia Mono",
+          Consolas,
+          monospace;
+        color: var(--muted);
+        background: var(--soft);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 1px 4px;
+      }
       .inspector dt {
         color: var(--muted);
         font-size: 12px;
@@ -477,8 +507,19 @@
         font-size: 12px;
       }
       #connection {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         color: var(--muted);
         font-size: 12px;
+      }
+      .live-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--green);
+        flex-shrink: 0;
       }
       #content {
         overflow-wrap: anywhere;
@@ -820,6 +861,7 @@
         view = "overview",
         data = null,
         selection = null,
+        inspectorDismissed = false,
         filter = "all",
         query = "",
         questionFilter = "all",
@@ -952,16 +994,27 @@
           : tr("暂停刷新", "Pause");
         $("theme").textContent = tr("主题：", "Theme: ") + theme;
         $("lang").textContent = lang === "zh" ? "EN" : "中文";
-        $("connection").textContent = transportError
-          ? data
-            ? tr("连接失败，显示上次快照", "Connection failed; previous snapshot")
-            : tr("连接失败，未加载快照", "Connection failed; no snapshot loaded")
-          : paused
-            ? tr("已暂停", "Paused")
-            : lastFetch
-              ? tr("最近重算 ", "Recomputed ") +
-                new Date(lastFetch).toLocaleTimeString()
-              : tr("读取中…", "Loading…");
+        const conn = $("connection");
+        if (transportError) {
+          conn.textContent = data
+            ? tr(
+                "连接失败，显示上次快照",
+                "Connection failed; previous snapshot",
+              )
+            : tr(
+                "连接失败，未加载快照",
+                "Connection failed; no snapshot loaded",
+              );
+        } else if (paused) {
+          conn.textContent = tr("已暂停", "Paused");
+        } else if (lastFetch) {
+          conn.innerHTML = `<span class="live-dot" aria-hidden="true"></span><span>${esc(
+            tr("实时刷新 · 最近重算 ", "Live · Recomputed ") +
+              new Date(lastFetch).toLocaleTimeString(),
+          )}</span>`;
+        } else {
+          conn.textContent = tr("读取中…", "Loading…");
+        }
         const projectPath = data?.project_root || "";
         $("project").textContent =
           projectPath.split(/[\\/]/).filter(Boolean).pop() || "";
@@ -977,6 +1030,37 @@
       }
       function row(kind, id, title, status, path) {
         return `<button class="row" data-kind="${kind}" data-id="${esc(id)}" aria-pressed="${selection?.kind === kind && String(selection.id) === String(id)}"><div class="row-title"><b>${esc(title)}</b><span class="small muted">${esc(status)}</span></div><p><code>${esc(path || "—")}</code></p></button>`;
+      }
+      function clearPreviewBlob() {
+        if (previewBlob) {
+          URL.revokeObjectURL(previewBlob);
+          previewBlob = null;
+        }
+      }
+      function hasSelection(sel) {
+        if (!sel || !data) return false;
+        if (sel.kind === "issue") return Boolean(data.blockers?.[sel.id]);
+        if (sel.kind === "source")
+          return (data.user_sources || []).some(
+            (s) => s.source_id === sel.id,
+          );
+        if (sel.kind === "figure")
+          return (data.figures || []).some((f) => f.figure_id === sel.id);
+        if (sel.kind === "question")
+          return (data.question_workbench?.questions || []).some(
+            (q) => q.question_id === sel.id,
+          );
+        if (sel.kind === "artifact")
+          return (data.artifacts || []).some((a) => a.artifact_id === sel.id);
+        if (sel.kind === "receipt") return Boolean(data.receipts?.[sel.id]);
+        if (sel.kind === "review") return Boolean(data.reviews?.[sel.id]);
+        return false;
+      }
+      function clearSelection(dismiss = false) {
+        selection = null;
+        inspectorDismissed = dismiss;
+        clearPreviewBlob();
+        render();
       }
       function warningBanner() {
         const items = data?.warnings || [];
@@ -1015,7 +1099,7 @@
           if (transportError) {
             $("content").innerHTML =
               `<section class="action error-state"><h2>${tr("无法加载项目快照", "Unable to load project snapshot")}</h2><p>${esc(transportBanner)}</p><div class="tools"><button type="button" class="primary" id="retry-snapshot">${tr("重试", "Retry")}</button></div></section>`;
-            $("retry-snapshot").onclick = refresh;
+            $("retry-snapshot").onclick = () => refresh(true);
             $("inspector").innerHTML =
               `<h2>${tr("工作详情", "Work details")}</h2><p class="muted">${tr("尚未加载快照。恢复服务后点击重试。", "No snapshot loaded yet. Retry once the server is available.")}</p>`;
           } else {
@@ -1023,6 +1107,10 @@
               `<div class="empty">${tr("正在读取项目状态。", "Reading project state.")}</div>`;
           }
           return;
+        }
+        if (selection && !hasSelection(selection)) {
+          selection = null;
+          clearPreviewBlob();
         }
         if (data.status_errors?.length)
           $("error").innerHTML +=
@@ -1237,14 +1325,19 @@
       }
       function inspect() {
         let selected = selection;
-        if (!selected && view === "outcomes") {
+        if (!selected && !inspectorDismissed && view === "outcomes") {
           const question = data.question_workbench?.questions?.find(
             (q) => q.question_id === questionFilter,
           );
           if (question)
             selected = { kind: "question", id: question.question_id };
         }
-        if (!selected && view !== "outcomes" && data.blockers?.length)
+        if (
+          !selected &&
+          !inspectorDismissed &&
+          view !== "outcomes" &&
+          data.blockers?.length
+        )
           selected = { kind: "issue", id: 0 };
         let body =
             view === "outcomes"
@@ -1348,8 +1441,11 @@
             body = `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
           }
         }
+        const closeButton = selected
+          ? `<button type="button" class="inspector-close" data-clear-selection="1"><span>${tr("关闭", "Close")}</span><kbd>Esc</kbd></button>`
+          : "";
         $("inspector").innerHTML =
-          `<h2>${esc(title)}</h2>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
+          `<div class="inspector-head"><h2>${esc(title)}</h2>${closeButton}</div>${body || `<p class="muted">${tr("选择诊断、回执或成果，查看来源和依赖。", "Select a diagnostic, receipt or artifact to inspect provenance.")}</p>`}<details><summary>${tr("事实来源", "Fact sources")}</summary><pre>${esc((data.sources || []).join("\n"))}</pre></details>`;
         const loadBtn = $("load-source");
         if (loadBtn)
           loadBtn.onclick = async () => {
@@ -1382,10 +1478,16 @@
           : `harness status --project '${root}' --json`;
       }
       document.addEventListener("click", async (e) => {
+        if (e.target.closest("[data-question],[data-outcome-tab]"))
+          inspectorDismissed = false;
         const b = e.target.closest(
-          "[data-view],[data-kind],[data-filter],[data-copy]",
+          "[data-view],[data-kind],[data-filter],[data-copy],[data-clear-selection]",
         );
         if (!b) return;
+        if (b.dataset.clearSelection) {
+          clearSelection(true);
+          return;
+        }
         if (b.dataset.copy) {
           let copiedText = "";
           try {
@@ -1430,17 +1532,29 @@
         if (b.dataset.view) {
           view = b.dataset.view;
           selection = null;
+          inspectorDismissed = false;
           filter = "all";
           query = "";
         } else if (b.dataset.filter) {
           filter = b.dataset.filter;
           selection = null;
-        } else selection = { kind: b.dataset.kind, id: b.dataset.id };
-        if (previewBlob) {
-          URL.revokeObjectURL(previewBlob);
-          previewBlob = null;
+          inspectorDismissed = false;
+        } else {
+          selection = { kind: b.dataset.kind, id: b.dataset.id };
+          inspectorDismissed = false;
         }
+        clearPreviewBlob();
         render();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") return;
+        if (
+          e.target?.id === "search" ||
+          document.activeElement?.id === "search"
+        )
+          return;
+        if (!selection && inspectorDismissed) return;
+        clearSelection(true);
       });
       document.addEventListener("input", (e) => {
         if (e.target.id === "search") {
@@ -1451,11 +1565,13 @@
           $("search").setSelectionRange(start, start);
         }
       });
-      async function refresh() {
+      async function refresh(force = false) {
         if (busy) return;
         busy = true;
         try {
-          const response = await fetch("/api/snapshot");
+          const response = await fetch(
+            force ? "/api/snapshot?force=1" : "/api/snapshot",
+          );
           if (!response.ok) throw Error(await readResponseError(response));
           const value = await response.json();
           if (value.error) throw Error(value.error);
@@ -1470,7 +1586,7 @@
           busy = false;
         }
       }
-      $("refresh").onclick = refresh;
+      $("refresh").onclick = () => refresh(true);
       $("pause").onclick = () => {
         paused = !paused;
         chrome();
@@ -1499,7 +1615,7 @@
       render();
       refresh();
       setInterval(() => {
-        if (!paused && !selection) refresh();
+        if (!paused) refresh();
       }, 10000);
     </script>
   </body>

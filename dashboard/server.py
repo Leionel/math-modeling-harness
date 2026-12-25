@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
+import threading
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,12 +34,40 @@ REPO_ROOT = DASHBOARD_DIR.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import mcp_server  # noqa: E402
-from project_layout import resolve_control_path  # noqa: E402
+from project_layout import (  # noqa: E402
+    CONTROL_FILENAMES,
+    HIDDEN_STATE_RELATIVE,
+    LAYOUT_MARKER_RELATIVE,
+    resolve_control_path,
+)
 from workflow_sources import source_catalog, read_source  # noqa: E402
 from views.question_assets import figure_catalog, PREVIEW_TYPES  # noqa: E402
 
 ALLOWED_ROOTS_ENV = "DASHBOARD_ALLOWED_ROOTS"
 GATE_ORDER = ("S0", "M1", "P1", "P2", "W1", "W2", "S1", "F1")
+_CACHE_INIT_LOCK = threading.Lock()
+_WATCHED_ROOT_FILES = (
+    *CONTROL_FILENAMES,
+    "00_PROJECT_BRIEF.md",
+    "01_RESEARCH_NOTES.md",
+    "02_MODEL_DECISION.md",
+    "03_SOLUTION_REPORT.md",
+)
+_WATCHED_DIRS = (
+    HIDDEN_STATE_RELATIVE,
+    Path(".harness/authoring"),
+    Path(".harness/contracts"),
+    Path(".harness/evidence"),
+    Path(".harness/indexes"),
+    Path(".harness/receipts"),
+    Path(".harness/reports"),
+    Path(".harness/results"),
+    Path(".harness/views"),
+    Path("receipts"),
+    Path("reports/review"),
+    Path("figures"),
+    Path("paper"),
+)
 
 
 def _tool(root: Path, name: str, **arguments: Any) -> dict[str, Any]:
@@ -278,8 +308,84 @@ def snapshot(root: Path) -> dict[str, Any]:
     }
 
 
+def _snapshot_fingerprint(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """Compute a lightweight mtime/size fingerprint for snapshot inputs."""
+
+    resolved_root = root.resolve()
+    candidates: set[Path] = {resolved_root / LAYOUT_MARKER_RELATIVE}
+    for name in _WATCHED_ROOT_FILES:
+        candidates.add(resolved_root / name)
+    for rel_dir in _WATCHED_DIRS:
+        directory = resolved_root / rel_dir
+        if directory.is_dir():
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    candidates.add(path)
+    for control_dir in (resolved_root, resolved_root / HIDDEN_STATE_RELATIVE):
+        dag = _read_json(control_dir / "artifact_dag.json")
+        nodes = dag.get("nodes")
+        if isinstance(nodes, list):
+            for node in nodes:
+                if isinstance(node, dict) and isinstance(node.get("path"), str):
+                    target = (resolved_root / node["path"]).resolve()
+                    if mcp_server.is_within(target, resolved_root):
+                        candidates.add(target)
+        index = _read_json(control_dir / "run_index.json")
+        receipts = index.get("receipts")
+        if isinstance(receipts, list):
+            for entry in receipts:
+                if isinstance(entry, dict) and isinstance(entry.get("receipt_path"), str):
+                    target = (resolved_root / entry["receipt_path"]).resolve()
+                    if mcp_server.is_within(target, resolved_root):
+                        candidates.add(target)
+    entries: list[tuple[str, int, int]] = []
+    for path in candidates:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            rel = path.resolve().relative_to(resolved_root).as_posix()
+        except (OSError, ValueError):
+            continue
+        entries.append((rel, info.st_mtime_ns, info.st_size))
+    return tuple(sorted(entries))
+
+
+def _server_cache(server: Any) -> tuple[threading.Lock, dict[str, Any]]:
+    cache = getattr(server, "_snapshot_cache", None)
+    if cache is None:
+        with _CACHE_INIT_LOCK:
+            cache = getattr(server, "_snapshot_cache", None)
+            if cache is None:
+                cache = (threading.Lock(), {})
+                server._snapshot_cache = cache
+    return cache
+
+
 class Handler(BaseHTTPRequestHandler):
     root: Path = Path(".")  # set by serve()
+
+    def _cached_snapshot(self, *, force: bool = False) -> dict[str, Any]:
+        root = self.root.resolve()
+        _narrow_mcp_roots(root)
+        fingerprint = _snapshot_fingerprint(root)
+        lock, cache = _server_cache(self.server)
+        with lock:
+            if (
+                not force
+                and cache.get("root") == root
+                and cache.get("fingerprint") == fingerprint
+                and "payload" in cache
+            ):
+                return cache["payload"]
+            payload = snapshot(root)
+            cache["root"] = root
+            cache["fingerprint"] = fingerprint
+            cache["payload"] = payload
+            return payload
 
     def _send(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
@@ -379,7 +485,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route.path == "/api/snapshot":
             try:
-                self._json(200, snapshot(self.root))
+                params = parse_qs(route.query)
+                force = params.get("force", [""])[0] in {"1", "true", "yes"}
+                self._json(200, self._cached_snapshot(force=force))
             except (mcp_server.ToolCallError, RuntimeError) as exc:
                 self._json(403, {"error": str(exc)})
             except OSError as exc:
