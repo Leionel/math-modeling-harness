@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 try:  # Support both direct CLI execution and package-level test imports.
     from _common import load_structured, rel_path, resolve_path, sha256_file  # type: ignore  # noqa: E402
@@ -160,13 +160,14 @@ def _reverse_outline_excerpt(content: str, section_id: str) -> str:
 # Discovery
 # ---------------------------------------------------------------------------
 
-def _dag_review_paths(root: Path) -> list[Path]:
+def _dag_review_paths(root: Path, *, load_fn: Callable[[Path], Any] | None = None) -> list[Path]:
+    loader = load_fn or load_structured
     dag_path = resolve_control_path(root, "artifact_dag.json")
     paths: list[Path] = []
     if not dag_path.is_file():
         return paths
     try:
-        dag = load_structured(dag_path)
+        dag = loader(dag_path)
     except (OSError, ValueError, TypeError):
         return paths
     nodes = dag.get("nodes", []) if isinstance(dag, dict) else []
@@ -181,7 +182,7 @@ def _dag_review_paths(root: Path) -> list[Path]:
     return paths
 
 
-def discover_review_reports(root: Path) -> list[tuple[dict[str, Any], Path]]:
+def discover_review_reports(root: Path, *, load_fn: Callable[[Path], Any] | None = None) -> list[tuple[dict[str, Any], Path]]:
     """Return parseable review reports from the DAG declaration and the
     conventional ``reports/review/`` directory, deduplicated by path.
 
@@ -190,9 +191,10 @@ def discover_review_reports(root: Path) -> list[tuple[dict[str, Any], Path]]:
     can report precise errors instead of hiding broken evidence.
     """
 
+    loader = load_fn or load_structured
     root = root.resolve()
     candidates: list[Path] = []
-    for path in _dag_review_paths(root):
+    for path in _dag_review_paths(root, load_fn=loader):
         candidates.append(path)
     review_dir = root / REVIEW_DIR
     if review_dir.is_dir():
@@ -205,7 +207,7 @@ def discover_review_reports(root: Path) -> list[tuple[dict[str, Any], Path]]:
             continue
         seen.add(path)
         try:
-            value = load_structured(path)
+            value = loader(path)
         except (OSError, ValueError, TypeError):
             continue
         if isinstance(value, dict) and value.get("schema_version") == "1.0" and isinstance(value.get("perspective"), str):
@@ -213,10 +215,11 @@ def discover_review_reports(root: Path) -> list[tuple[dict[str, Any], Path]]:
     return reports
 
 
-def _current_run_scan_errors(root: Path, run_id: str | None) -> list[str]:
+def _current_run_scan_errors(root: Path, run_id: str | None, *, load_fn: Callable[[Path], Any] | None = None) -> list[str]:
     """Surface malformed current-run evidence instead of silently falling
     back to an older passing report."""
 
+    loader = load_fn or load_structured
     if not run_id:
         return []
     review_dir = root.resolve() / REVIEW_DIR
@@ -231,7 +234,7 @@ def _current_run_scan_errors(root: Path, run_id: str | None) -> list[str]:
         if not path.name.startswith(REVIEW_PERSPECTIVES):
             continue
         try:
-            value = load_structured(path)
+            value = loader(path)
         except (OSError, ValueError, TypeError) as exc:
             if marker in path.name:
                 errors.append(f"current-run review evidence is unreadable: {rel_path(path, root)}: {exc}")
@@ -410,10 +413,18 @@ def validate_review_report(report: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def review_freshness(report: Mapping[str, Any], root: Path) -> tuple[str, list[str]]:
+def review_freshness(
+    report: Mapping[str, Any],
+    root: Path,
+    *,
+    load_fn: Callable[[Path], Any] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
+) -> tuple[str, list[str]]:
     """Recompute freshness from bytes: a report is current only while every
     reviewed artifact still hashes to the digest recorded at review time."""
 
+    loader = load_fn or load_structured
+    hasher = hash_fn or sha256_file
     root = root.resolve()
     errors: list[str] = []
     artifacts = report.get("reviewed_artifacts", [])
@@ -424,7 +435,7 @@ def review_freshness(report: Mapping[str, Any], root: Path) -> tuple[str, list[s
     dag_path = resolve_control_path(root, "artifact_dag.json")
     if dag_path.is_file():
         try:
-            dag = load_structured(dag_path)
+            dag = loader(dag_path)
             nodes = dag.get("nodes", []) if isinstance(dag, dict) else []
             dag_by_id = {
                 str(node.get("artifact_id")): node
@@ -454,7 +465,7 @@ def review_freshness(report: Mapping[str, Any], root: Path) -> tuple[str, list[s
             errors.append(f"reviewed artifact no longer exists: {ref['path']}")
             current = False
             continue
-        actual = sha256_file(path)
+        actual = hasher(path)
         if actual != ref.get("sha256"):
             errors.append(f"reviewed artifact changed since review: {ref['path']}")
             current = False
@@ -476,19 +487,27 @@ def review_freshness(report: Mapping[str, Any], root: Path) -> tuple[str, list[s
         if isinstance(node_digest, str) and node_digest.lower() != str(ref.get("sha256", "")).lower():
             errors.append(f"reviewed_artifacts[{index}] does not match the canonical DAG digest")
             current = False
-    source_errors = _source_dependency_freshness(report, root)
+    source_errors = _source_dependency_freshness(report, root, load_fn=loader, hash_fn=hasher)
     errors.extend(source_errors)
     current = current and not source_errors
     if perspective == "human_prose":
-        context_errors = _human_context_freshness(report, root)
+        context_errors = _human_context_freshness(report, root, load_fn=loader, hash_fn=hasher)
         errors.extend(context_errors)
         current = current and not context_errors
     return ("current" if current else "stale"), errors
 
 
-def _source_dependency_freshness(report: Mapping[str, Any], root: Path) -> list[str]:
+def _source_dependency_freshness(
+    report: Mapping[str, Any],
+    root: Path,
+    *,
+    load_fn: Callable[[Path], Any] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
+) -> list[str]:
     """A TeX child that changed after review invalidates its source snapshot."""
 
+    loader = load_fn or load_structured
+    hasher = hash_fn or sha256_file
     bundle_ref = report.get("bundle_ref")
     if not isinstance(bundle_ref, Mapping):
         return []
@@ -497,10 +516,10 @@ def _source_dependency_freshness(report: Mapping[str, Any], root: Path) -> list[
         bundle_path.relative_to(root)
     except ValueError:
         return ["review bundle manifest escapes project root"]
-    if not bundle_path.is_file() or sha256_file(bundle_path) != bundle_ref.get("sha256"):
+    if not bundle_path.is_file() or hasher(bundle_path) != bundle_ref.get("sha256"):
         return ["review bundle manifest is missing or changed"]
     try:
-        manifest = load_structured(bundle_path)
+        manifest = loader(bundle_path)
     except (OSError, ValueError, TypeError) as exc:
         return [f"cannot inspect review source dependencies: {exc}"]
     if not isinstance(manifest, Mapping):
@@ -528,14 +547,22 @@ def _source_dependency_freshness(report: Mapping[str, Any], root: Path) -> list[
         except ValueError:
             errors.append(f"review source dependency escapes project root: {row['path']}")
             continue
-        if not path.is_file() or sha256_file(path) != row["sha256"]:
+        if not path.is_file() or hasher(path) != row["sha256"]:
             errors.append(f"review source dependency changed since review: {row['path']}")
     return errors
 
 
-def _human_context_freshness(report: Mapping[str, Any], root: Path) -> list[str]:
+def _human_context_freshness(
+    report: Mapping[str, Any],
+    root: Path,
+    *,
+    load_fn: Callable[[Path], Any] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
+) -> list[str]:
     """Bind an editorial report to the local derived context it actually saw."""
 
+    loader = load_fn or load_structured
+    hasher = hash_fn or sha256_file
     root = root.resolve()
     bundle_ref = report.get("bundle_ref")
     if not isinstance(bundle_ref, Mapping):
@@ -548,7 +575,7 @@ def _human_context_freshness(report: Mapping[str, Any], root: Path) -> list[str]
     if not bundle_path.is_file():
         return ["human_prose bundle manifest no longer exists"]
     try:
-        manifest = load_structured(bundle_path)
+        manifest = loader(bundle_path)
     except (OSError, ValueError, TypeError) as exc:
         return [f"cannot inspect human_prose bundle manifest: {exc}"]
     if not isinstance(manifest, Mapping):
@@ -598,7 +625,7 @@ def _human_context_freshness(report: Mapping[str, Any], root: Path) -> list[str]
                 projected = _reverse_outline_excerpt(source.read_text(encoding="utf-8"), focus_section)
                 source_digest = hashlib.sha256(projected.encode("utf-8")).hexdigest()
             else:
-                source_digest = sha256_file(source)
+                source_digest = hasher(source)
             if source_digest != row.get("source_sha256"):
                 errors.append(f"human_prose context source changed since review: {source_path}")
         member_path = row.get("path")
@@ -617,7 +644,13 @@ def _human_context_freshness(report: Mapping[str, Any], root: Path) -> list[str]
     return errors
 
 
-def validate_bundle_boundary(report: Mapping[str, Any], root: Path) -> list[str]:
+def validate_bundle_boundary(
+    report: Mapping[str, Any],
+    root: Path,
+    *,
+    load_fn: Callable[[Path], Any] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
+) -> list[str]:
     """Verify the fresh-context information boundary of one L1+ report.
 
     The bundle manifest must exist, hash-match, list only allow-listed roles,
@@ -625,6 +658,8 @@ def validate_bundle_boundary(report: Mapping[str, Any], root: Path) -> list[str]
     inside the bundle voids the independence claim outright.
     """
 
+    loader = load_fn or load_structured
+    hasher = hash_fn or sha256_file
     root = root.resolve()
     bundle_ref = report.get("bundle_ref")
     if not isinstance(bundle_ref, dict):
@@ -636,10 +671,10 @@ def validate_bundle_boundary(report: Mapping[str, Any], root: Path) -> list[str]
         return [f"review bundle manifest escapes project root: {bundle_ref.get('path')}"]
     if not bundle_path.is_file():
         return [f"review bundle manifest does not exist: {bundle_ref.get('path')}"]
-    if sha256_file(bundle_path) != bundle_ref.get("sha256"):
+    if hasher(bundle_path) != bundle_ref.get("sha256"):
         return ["review bundle manifest sha256 drift"]
     try:
-        manifest = load_structured(bundle_path)
+        manifest = loader(bundle_path)
     except (OSError, ValueError, TypeError) as exc:
         return [f"cannot inspect review bundle manifest: {exc}"]
     if not isinstance(manifest, dict):
@@ -671,7 +706,7 @@ def validate_bundle_boundary(report: Mapping[str, Any], root: Path) -> list[str]
             continue
         if not member.is_file():
             errors.append(f"bundle member missing: {raw_path}")
-        elif sha256_file(member) != ref.get("sha256"):
+        elif hasher(member) != ref.get("sha256"):
             errors.append(f"bundle member sha256 drift: {raw_path}")
     if is_human_bundle:
         policy = manifest.get("context_policy")
@@ -693,6 +728,8 @@ def validate_execution_binding(
     root: Path,
     *,
     require_registration: bool = True,
+    load_fn: Callable[[Path], Any] | None = None,
+    hash_fn: Callable[[Path], str] | None = None,
 ) -> list[str]:
     """Bind a report to its producer receipt and canonical DAG node.
 
@@ -700,6 +737,8 @@ def validate_execution_binding(
     routed L0 reports may be registered with the DAG as digest owner instead.
     """
 
+    loader = load_fn or load_structured
+    hasher = hash_fn or sha256_file
     root = root.resolve()
     report_path = report_path.resolve()
     errors: list[str] = []
@@ -725,7 +764,7 @@ def validate_execution_binding(
             errors.append(f"execution receipt does not exist: {receipt_ref.get('path')}")
         else:
             try:
-                value = load_structured(receipt_path)
+                value = loader(receipt_path)
                 receipt = value if isinstance(value, Mapping) else None
             except (OSError, ValueError, TypeError) as exc:
                 errors.append(f"cannot read execution receipt: {exc}")
@@ -764,7 +803,7 @@ def validate_execution_binding(
                     errors.append("execution receipt must bind exactly one review-report output")
                 else:
                     output = outputs[0]
-                    if output.get("digest_owner") != "command_receipt" or output.get("sha256") != sha256_file(report_path):
+                    if output.get("digest_owner") != "command_receipt" or output.get("sha256") != hasher(report_path):
                         errors.append("execution receipt review-report SHA-256 drift")
                 if isinstance(bundle_ref, Mapping):
                     inputs = [
@@ -778,7 +817,7 @@ def validate_execution_binding(
     nodes: list[Mapping[str, Any]] = []
     if dag_path.is_file():
         try:
-            dag = load_structured(dag_path)
+            dag = loader(dag_path)
             nodes = [node for node in dag.get("nodes", []) if isinstance(node, Mapping)] if isinstance(dag, Mapping) else []
         except (OSError, ValueError, TypeError):
             nodes = []
@@ -797,7 +836,7 @@ def validate_execution_binding(
             if node.get("digest_owner") != f"command_receipt:{receipt_id}" or node.get("sha256") is not None:
                 errors.append("receipt-produced review report must keep digest ownership in the command receipt only")
         else:
-            if node.get("digest_owner") != "artifact_dag" or node.get("sha256") != sha256_file(report_path):
+            if node.get("digest_owner") != "artifact_dag" or node.get("sha256") != hasher(report_path):
                 errors.append("manual review report must be SHA-256 bound by the artifact DAG")
     return errors
 
@@ -836,6 +875,7 @@ def summarize_review(
     run_id: str | None = None,
     require_registration: bool = True,
     human_focus_section: str | None = None,
+    state: Any = None,
 ) -> dict[str, Any]:
     """One factual view of review state for a preset; used by status and CLI.
 
@@ -843,10 +883,14 @@ def summarize_review(
     their perspective so `harness status` can still render the project.
     """
 
+    loader = getattr(state, "load_structured_cached", None)
+    load_fn: Callable[[Path], Any] = loader if callable(loader) else load_structured
+    cached_hash = getattr(state, "sha256_cached", None)
+    hash_fn: Callable[[Path], str] = cached_hash if callable(cached_hash) else sha256_file
     root = root.resolve()
     required = required_perspectives(preset)
     summaries: dict[str, PerspectiveSummary] = {name: PerspectiveSummary(name) for name in REVIEW_PERSPECTIVES}
-    reports = discover_review_reports(root)
+    reports = discover_review_reports(root, load_fn=load_fn)
     # Latest-first ordering: a perspective's newest non-superseded report wins.
     def report_sort_key(item: tuple[dict[str, Any], Path]) -> tuple[str, str]:
         return (str(item[0].get("reviewed_at", "")), str(item[1]))
@@ -862,7 +906,7 @@ def summarize_review(
                 else None
             )
             try:
-                bundle = load_structured(bundle_path) if bundle_path and bundle_path.is_file() else None
+                bundle = load_fn(bundle_path) if bundle_path and bundle_path.is_file() else None
             except (OSError, ValueError, TypeError):
                 bundle = None
             if not isinstance(bundle, Mapping) or bundle.get("focus_section") != human_focus_section:
@@ -887,13 +931,20 @@ def summarize_review(
         summary.available_evidence_scope = _available_evidence_scope(report)
         summary.errors.extend(validate_review_report(report))
         if not summary.errors:
-            freshness, freshness_errors = review_freshness(report, root)
+            freshness, freshness_errors = review_freshness(report, root, load_fn=load_fn, hash_fn=hash_fn)
             summary.freshness = freshness
             summary.errors.extend(freshness_errors)
             if summary.independence_level in {"L1_fresh_context", "L2_independent_model"} or perspective == "human_prose":
-                summary.errors.extend(validate_bundle_boundary(report, root))
+                summary.errors.extend(validate_bundle_boundary(report, root, load_fn=load_fn, hash_fn=hash_fn))
             summary.errors.extend(
-                validate_execution_binding(report, path, root, require_registration=require_registration)
+                validate_execution_binding(
+                    report,
+                    path,
+                    root,
+                    require_registration=require_registration,
+                    load_fn=load_fn,
+                    hash_fn=hash_fn,
+                )
             )
         findings = [row for row in report.get("findings", []) if isinstance(row, dict)]
         for row in findings:
@@ -953,7 +1004,13 @@ def summarize_review(
     }
 
 
-def evaluate_w2_review(root: Path, preset: str, *, run_id: str | None = None) -> tuple[dict[str, Any], list[str]]:
+def evaluate_w2_review(
+    root: Path,
+    preset: str,
+    *,
+    run_id: str | None = None,
+    state: Any = None,
+) -> tuple[dict[str, Any], list[str]]:
     """Adjudicate the W2 review requirement from real reports only.
 
     Returns the summary plus gate errors.  Missing, stale, contract-invalid,
@@ -961,9 +1018,11 @@ def evaluate_w2_review(root: Path, preset: str, *, run_id: str | None = None) ->
     the manifest.
     """
 
+    loader = getattr(state, "load_structured_cached", None)
+    load_fn = loader if callable(loader) else load_structured
     root = root.resolve()
-    summary = summarize_review(root, preset, run_id=run_id, require_registration=True)
-    errors: list[str] = _current_run_scan_errors(root, run_id)
+    summary = summarize_review(root, preset, run_id=run_id, require_registration=True, state=state)
+    errors: list[str] = _current_run_scan_errors(root, run_id, load_fn=load_fn)
     for perspective in summary["required_perspectives"]:
         view = summary["perspectives"][perspective]
         if not view["executed"]:
