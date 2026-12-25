@@ -19,6 +19,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -403,7 +404,7 @@ def evaluate_text_semantics(
     return errors
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-contract", required=True)
     parser.add_argument("--frozen-results")
@@ -413,7 +414,7 @@ def main() -> int:
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--require-objective-contract", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     contract_path = resolve_path(args.model_contract, root).resolve()

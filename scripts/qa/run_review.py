@@ -953,7 +953,7 @@ def main() -> int:
         # Phase 1 — deterministic QA must pass before semantic review runs.
         total_steps = 2 + len(perspectives)
         progress(f"[1/{total_steps}] Running deterministic QA...")
-        qa_ok, qa_report, qa_error = run_deterministic_phase(state, root, ts)
+        qa_ok, _qa_report, qa_error = run_deterministic_phase(state, root, ts)
         result["deterministic_qa"] = {"ok": qa_ok, "errors": [qa_error] if qa_error else []}
         if not qa_ok:
             result["errors"].append(f"deterministic QA failed; fix deterministic issues before semantic review: {qa_error}")
