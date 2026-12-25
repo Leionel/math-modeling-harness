@@ -109,7 +109,7 @@ def ruleset_paths(root: str | Path) -> list[Path]:
     return [unique[name] for name in sorted(unique)]
 
 
-def _scope(root: Path, paths: list[Path]) -> dict[str, Any]:
+def _scope(paths: list[Path]) -> dict[str, Any]:
     matched_roots = ["SKILL.md", "schemas", "competition_profiles", *CORE_REFERENCE_FILES, *CORE_REFERENCE_ROOTS]
     return {
         "version": RULESET_VERSION,
@@ -139,7 +139,7 @@ def ruleset_fingerprint(root: str | Path) -> dict[str, Any]:
         })
     payload = {"version": RULESET_VERSION, "files": entries}
     digest = hashlib.sha256(_canonical_json_bytes(payload)).hexdigest()
-    scope = _scope(base, paths)
+    scope = _scope(paths)
     return {
         "ruleset_id": digest,
         "ruleset_scope": scope,

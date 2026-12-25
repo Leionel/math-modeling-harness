@@ -157,7 +157,6 @@ def _append_v2_index(
     stage: str,
     selected: bool,
     finished_at: str,
-    policy_rule: str,
     policy_path: str,
     supersedes_receipt_id: str | None = None,
     generation: int | None = None,
@@ -400,7 +399,7 @@ def _run_v2(args: argparse.Namespace, root: Path, manifest_path: Path | None, ar
     if index_path is not None:
         _append_v2_index(index_path, root=root, run_id=args.run_id, receipt_id=receipt_id,
                           receipt_path=receipt_path, stage=args.stage, selected=selected,
-                           finished_at=finished.isoformat(), policy_rule=policy_rule,
+                           finished_at=finished.isoformat(),
                            policy_path=policy_path,
                            supersedes_receipt_id=receipt.get("supersedes_receipt_id"),
                            generation=receipt.get("generation"))
