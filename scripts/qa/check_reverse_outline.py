@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -181,7 +182,7 @@ def _repetition_findings(spans: list[dict[str, Any]]) -> list[str]:
     ]
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paper-plan", required=True)
     parser.add_argument("--writer-package")
@@ -189,7 +190,7 @@ def main() -> int:
     parser.add_argument("--outline-report", help="optional markdown reverse-outline report path")
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     errors: list[str] = []

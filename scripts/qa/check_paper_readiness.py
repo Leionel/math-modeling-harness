@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -252,14 +253,14 @@ def evaluate_readiness(
     return errors, warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paper-plan", required=True)
     parser.add_argument("--evidence-registry", required=True)
     parser.add_argument("--minimum-stage", choices=tuple(STAGE_RANK), default="technical_draft")
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     plan_path = resolve_path(args.paper_plan, root).resolve()

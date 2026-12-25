@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +84,7 @@ def check_pdf_math_consistency(
     return scope_errors + formula_errors, scope_warnings + formula_warnings, details
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", required=True)
     parser.add_argument("--model-contract", required=True)
@@ -96,7 +97,7 @@ def main() -> int:
     parser.add_argument("--writer-package", help="Writer package used to resolve registered internal IDs.")
     parser.add_argument("--require-numeric-presence", action="store_true", help="Promote missing frozen display values from warnings to errors.")
     parser.add_argument("--strict", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     pdf_path = resolve_path(args.pdf, root).resolve()
