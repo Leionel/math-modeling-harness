@@ -100,7 +100,9 @@ def ensure_allowed(project_root: Any, env: Mapping[str, str] | None = None) -> P
     if not roots:
         raise ToolCallError(
             f"rejected: {ALLOWED_ROOTS_ENV} is unset or empty, so every project_root is denied "
-            "(fail-closed whitelist); configure it in the MCP row's env before use"
+            "(fail-closed allowlist). Set it in your MCP server environment to one or more "
+            "allowed root directories, separated by ':' on POSIX or ';' on Windows "
+            "(for example, '/path/to/projects:/path/to/other' or 'C:\\work\\contests;D:\\contests')."
         )
     for root in roots:
         if is_within(canonical, root):
@@ -120,8 +122,19 @@ OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 
-def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    return {"name": name, "description": description, "inputSchema": _schema(properties, required), "outputSchema": OUTPUT_SCHEMA}
+def _tool(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    required: list[str],
+    output_schema: dict[str, Any] = OUTPUT_SCHEMA,
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": _schema(properties, required),
+        "outputSchema": output_schema,
+    }
 
 
 PROJECT_ROOT_PROPERTY: dict[str, Any] = {
@@ -276,6 +289,7 @@ FACADE_TOOLS.extend(
         str(spec["description"]),
         {**PROJECT_ROOT_PROPERTY, **spec["properties"]},
         ["project_root", *spec["required"]],
+        output_schema=spec["output_schema"],
     )
     for name, spec in sorted(mcp_tools.COMPUTED_TOOLS.items())
 )

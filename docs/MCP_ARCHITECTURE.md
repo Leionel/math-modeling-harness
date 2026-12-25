@@ -43,6 +43,83 @@ author-source identity where available, and argv plus PowerShell/POSIX display
 commands. A missing field locator remains null. These are planning aids, not
 new MCP tools, mutation authority or additional Gate verdicts.
 
+## Client setup
+
+Install the package (editable checkout) so the `harness-mcp` console script is
+available on `PATH` from any working directory:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pip install --no-deps -e .
+```
+
+Set `MATH_HARNESS_ALLOWED_ROOTS` to one or more directories that hold your
+contest projects. Separate multiple roots with `:` on POSIX (macOS/Linux) or
+`;` on Windows (for example, `C:\work\contests;D:\contests`). Leaving it unset
+or empty denies every tool call (fail-closed).
+
+To enable the opt-in mutating `request_review` tool, add
+`MATH_HARNESS_ALLOW_REVIEW_TOOL=1` (and optionally `MATH_HARNESS_REVIEW_BACKEND`)
+to the server `env`.
+
+### Codex
+
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.math_harness]
+command = "harness-mcp"
+
+[mcp_servers.math_harness.env]
+MATH_HARNESS_ALLOWED_ROOTS = "/path/to/projects:/path/to/other"
+PYTHONUTF8 = "1"
+```
+
+### Claude Code
+
+Register via the CLI:
+
+```bash
+claude mcp add math_harness \
+  -e MATH_HARNESS_ALLOWED_ROOTS="/path/to/projects:/path/to/other" \
+  -e PYTHONUTF8=1 \
+  -- harness-mcp
+```
+
+Or add to `.mcp.json` (project) / `~/.claude.json` (user):
+
+```json
+{
+  "mcpServers": {
+    "math_harness": {
+      "command": "harness-mcp",
+      "env": {
+        "MATH_HARNESS_ALLOWED_ROOTS": "/path/to/projects:/path/to/other",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
+```
+
+### Cursor
+
+Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
+
+```json
+{
+  "mcpServers": {
+    "math_harness": {
+      "command": "harness-mcp",
+      "env": {
+        "MATH_HARNESS_ALLOWED_ROOTS": "/path/to/projects:/path/to/other",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
+```
+
 ## Tool surface
 
 Read-only by default:

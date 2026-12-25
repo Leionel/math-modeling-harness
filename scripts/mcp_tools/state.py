@@ -124,6 +124,77 @@ def gate_order(module: Mapping[str, Any]) -> list[str]:
     return list(_GATE_ORDER)
 
 
+GET_RUN_STATE_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "run_id": {"type": ["string", "null"]},
+        "stage": {"type": "string"},
+        "preset": {"type": ["string", "null"]},
+        "operator_mode": {"type": ["string", "null"]},
+        "gate_status": {
+            "type": "string",
+            "enum": ["READY", "BLOCKED", "PENDING_HUMAN", "LEGACY", "ERROR"],
+        },
+        "first_blocked_gate": {"type": ["string", "null"]},
+        "gates_passed": {"type": "array", "items": {"type": "string"}},
+        "blockers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "gate": {"type": "string"},
+                    "message": {"type": "string"},
+                    "next_action": {"type": "string"},
+                    "action": {"type": "object"},
+                },
+                "required": ["gate", "message", "next_action", "action"],
+                "additionalProperties": False,
+            },
+        },
+        "pending_human_checkpoints": {"type": "array", "items": {"type": "string"}},
+        "stale_artifacts": {"type": "array", "items": {"type": "string"}},
+        "next_actions": {"type": "array", "items": {"type": "string"}},
+        "source": {"type": "string"},
+        "status_exit_code": {"type": "integer"},
+        "errors": {"type": "array", "items": {"type": "string"}},
+        "next_action": {"type": ["string", "null"]},
+        "question_workbench": {"type": ["object", "null"]},
+    },
+    "required": [
+        "run_id",
+        "stage",
+        "preset",
+        "operator_mode",
+        "gate_status",
+        "first_blocked_gate",
+        "gates_passed",
+        "blockers",
+        "pending_human_checkpoints",
+        "stale_artifacts",
+        "next_actions",
+        "source",
+        "status_exit_code",
+        "errors",
+        "next_action",
+        "question_workbench",
+    ],
+    "additionalProperties": False,
+}
+
+CHECK_GATE_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "gate": {"type": "string"},
+        "allowed": {"type": "boolean"},
+        "reason": {"type": "string"},
+        "blockers": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"},
+    },
+    "required": ["gate", "allowed", "reason", "blockers", "warnings", "note"],
+    "additionalProperties": False,
+}
+
 TOOLS: dict[str, dict[str, Any]] = {
     "get_run_state": {
         "description": (
@@ -133,6 +204,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         ),
         "properties": {},
         "required": [],
+        "output_schema": GET_RUN_STATE_OUTPUT_SCHEMA,
         "handler": get_run_state,
         "mutating": False,
     },
@@ -146,9 +218,17 @@ TOOLS: dict[str, dict[str, Any]] = {
             "strict": {"type": "boolean"},
         },
         "required": ["gate"],
+        "output_schema": CHECK_GATE_OUTPUT_SCHEMA,
         "handler": check_gate,
         "mutating": False,
     },
 }
 
-__all__ = ["TOOLS", "check_gate", "gate_order", "get_run_state"]
+__all__ = [
+    "CHECK_GATE_OUTPUT_SCHEMA",
+    "GET_RUN_STATE_OUTPUT_SCHEMA",
+    "TOOLS",
+    "check_gate",
+    "gate_order",
+    "get_run_state",
+]

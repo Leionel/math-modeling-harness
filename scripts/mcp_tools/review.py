@@ -82,6 +82,52 @@ def request_review(root: Path, arguments: Mapping[str, Any], module: Mapping[str
     }
 
 
+REQUEST_REVIEW_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": ["passed", "blocked", "pending"]},
+        "exit_code": {"type": "integer"},
+        "perspectives": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "executed": {"type": "boolean"},
+                    "verdict": {"type": ["string", "null"]},
+                    "independence_level": {"type": ["string", "null"]},
+                    "freshness": {"type": ["string", "null"]},
+                    "severity_counts": {
+                        "type": ["object", "null"],
+                        "additionalProperties": {"type": "integer"},
+                    },
+                },
+                "required": [
+                    "executed",
+                    "verdict",
+                    "independence_level",
+                    "freshness",
+                    "severity_counts",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "errors": {"type": "array", "items": {"type": "string"}},
+        "w2_preview": {"type": ["boolean", "null"]},
+        "backend_configured_on_server": {"type": "boolean"},
+        "note": {"type": "string"},
+    },
+    "required": [
+        "status",
+        "exit_code",
+        "perspectives",
+        "errors",
+        "w2_preview",
+        "backend_configured_on_server",
+        "note",
+    ],
+    "additionalProperties": False,
+}
+
 TOOLS: dict[str, dict[str, Any]] = {
     "request_review": {
         "description": (
@@ -94,9 +140,17 @@ TOOLS: dict[str, dict[str, Any]] = {
             "perspective": {"type": "string", "enum": ["semantic", "judge"]},
         },
         "required": [],
+        "output_schema": REQUEST_REVIEW_OUTPUT_SCHEMA,
         "handler": request_review,
         "mutating": True,
     },
 }
 
-__all__ = ["ALLOW_ENV", "BACKEND_ENV", "TOOLS", "request_review", "review_backend"]
+__all__ = [
+    "ALLOW_ENV",
+    "BACKEND_ENV",
+    "REQUEST_REVIEW_OUTPUT_SCHEMA",
+    "TOOLS",
+    "request_review",
+    "review_backend",
+]

@@ -151,6 +151,67 @@ def _verify_schema(root: Path, node: Mapping[str, Any], module: Mapping[str, Any
     return {"errors": errors, "detail": f"{schema_name} ({len(errors)} violation(s))"}
 
 
+LIST_ARTIFACTS_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "artifacts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "role": {"type": "string"},
+                    "path": {"type": "string"},
+                    "lifecycle": {"type": "string"},
+                    "freshness": {"type": ["string", "null"]},
+                    "producer_id": {"type": ["string", "null"]},
+                    "producer_receipt_id": {"type": ["string", "null"]},
+                    "digest_owner": {"type": ["string", "null"]},
+                    "dependencies": {"type": "array", "items": {"type": "string"}},
+                    "drift_reason": {"type": ["string", "null"]},
+                },
+                "required": [
+                    "artifact_id",
+                    "role",
+                    "path",
+                    "lifecycle",
+                    "freshness",
+                    "producer_id",
+                    "producer_receipt_id",
+                    "digest_owner",
+                    "dependencies",
+                    "drift_reason",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "errors": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"},
+    },
+    "required": ["artifacts", "errors", "note"],
+    "additionalProperties": False,
+}
+
+VERIFY_ARTIFACT_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "artifact_id": {"type": "string"},
+        "role": {"type": ["string", "null"]},
+        "path": {"type": ["string", "null"]},
+        "verified": {"type": "boolean"},
+        "freshness": {"type": ["string", "null"]},
+        "lifecycle": {"type": ["string", "null"]},
+        "digest_owner": {"type": ["string", "null"]},
+        "producer_receipt_id": {"type": ["string", "null"]},
+        "dependencies": {"type": "array", "items": {"type": "string"}},
+        "schema_check": {"type": "string"},
+        "errors": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"},
+    },
+    "required": ["verified", "errors"],
+    "additionalProperties": False,
+}
+
 TOOLS: dict[str, dict[str, Any]] = {
     "list_artifacts": {
         "description": (
@@ -159,6 +220,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         ),
         "properties": {"run_id": {"type": "string"}},
         "required": [],
+        "output_schema": LIST_ARTIFACTS_OUTPUT_SCHEMA,
         "handler": list_artifacts,
         "mutating": False,
     },
@@ -172,9 +234,17 @@ TOOLS: dict[str, dict[str, Any]] = {
             "path": {"type": "string"},
         },
         "required": [],
+        "output_schema": VERIFY_ARTIFACT_OUTPUT_SCHEMA,
         "handler": verify_artifact,
         "mutating": False,
     },
 }
 
-__all__ = ["CONTRACT_SCHEMA_BY_ROLE", "TOOLS", "list_artifacts", "verify_artifact"]
+__all__ = [
+    "CONTRACT_SCHEMA_BY_ROLE",
+    "LIST_ARTIFACTS_OUTPUT_SCHEMA",
+    "TOOLS",
+    "VERIFY_ARTIFACT_OUTPUT_SCHEMA",
+    "list_artifacts",
+    "verify_artifact",
+]
