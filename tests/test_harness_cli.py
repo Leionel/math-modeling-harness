@@ -329,6 +329,75 @@ class HarnessCliTest(unittest.TestCase):
         self.assertIn("AI usage is explicitly and consistently declared (current: `unknown`)", checklist)
         self.assertIn("does not assert submission readiness", checklist)
 
+    def test_default_help_groups_core_and_oversight_and_hides_compat_and_maintainer(self) -> None:
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("Core Workflow:", out)
+        self.assertIn("Human Oversight:", out)
+        self.assertIn("Authoring and Diagnostics:", out)
+        self.assertIn("--help-all", out)
+        self.assertNotIn("dispatches to the existing receipts", out)
+        self.assertLessEqual(len(out.splitlines()), 35)
+        for cmd in ("init", "status", "prepare", "execute", "check", "submit", "checkpoint", "mode"):
+            self.assertRegex(out, rf"(?m)^\s+{cmd}\s+\S")
+        for hidden in ("run", "validate", "diff", "bench", "agents", "migrate", "reproduce"):
+            self.assertNotRegex(out, rf"(?m)^\s+{hidden}\s+")
+
+    def test_help_all_lists_all_commands_in_groups(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import argparse
+
+        import harness
+
+        parser = harness.build_parser()
+        subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        registered = set(subparsers.choices)
+        grouped = [cmd for _, names in harness._COMMAND_GROUPS for cmd in names]
+        self.assertEqual(len(grouped), len(set(grouped)), "duplicate command in _COMMAND_GROUPS")
+        self.assertEqual(set(grouped), registered)
+        self.assertEqual(len(registered), 32)
+
+        result = self.run_cli("--help-all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        for heading, names in harness._COMMAND_GROUPS:
+            self.assertIn(f"{heading}:", out)
+            for cmd in names:
+                self.assertRegex(out, rf"(?m)^\s+{cmd}\s+\S")
+
+    def test_subcommand_help_explains_stage_codes_and_checkpoint_actions(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from doctor_core import STAGES as DOCTOR_STAGES
+        from gate_order import GATE_ORDER, STAGE_DESCRIPTIONS
+
+        prepare_help = self.run_cli("prepare", "--help")
+        self.assertEqual(prepare_help.returncode, 0, prepare_help.stderr)
+        for code in ("M1", "W1", "W2", "S1"):
+            self.assertIn(code, prepare_help.stdout)
+            self.assertIn(STAGE_DESCRIPTIONS[code], prepare_help.stdout)
+
+        check_help = self.run_cli("check", "--help")
+        self.assertEqual(check_help.returncode, 0, check_help.stderr)
+        for raw in GATE_ORDER:
+            code = raw.upper()
+            self.assertIn(code, check_help.stdout)
+            self.assertIn(STAGE_DESCRIPTIONS[code], check_help.stdout)
+
+        doctor_help = self.run_cli("doctor", "--help")
+        self.assertEqual(doctor_help.returncode, 0, doctor_help.stderr)
+        for code in DOCTOR_STAGES:
+            self.assertIn(code, doctor_help.stdout)
+            self.assertIn(STAGE_DESCRIPTIONS[code], doctor_help.stdout)
+
+        ckpt_help = self.run_cli("checkpoint", "--help")
+        self.assertEqual(ckpt_help.returncode, 0, ckpt_help.stderr)
+        self.assertIn("approve", ckpt_help.stdout)
+        self.assertIn("human gate", ckpt_help.stdout.lower())
+        for action in ("create", "verify", "list"):
+            self.assertIn(action, ckpt_help.stdout)
+        self.assertIn("snapshot", ckpt_help.stdout.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

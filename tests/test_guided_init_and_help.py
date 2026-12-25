@@ -171,14 +171,18 @@ class GuidedInitAndHelpTest(unittest.TestCase):
         self.assertEqual(help_res.returncode, 0, help_res.stdout + help_res.stderr)
         out = help_res.stdout
 
-        core_header_pos = out.index("Core workflow:")
-        secondary_header_pos = out.index("Authoring & figures:")
+        core_header_pos = out.index("Core Workflow:")
+        secondary_header_pos = out.index("Human Oversight:")
         self.assertLess(core_header_pos, secondary_header_pos)
 
         core_section = out[core_header_pos:secondary_header_pos]
         core_order = ("init", "status", "prepare", "execute", "check", "submit")
-        positions = [core_section.index(f"    {cmd} ") for cmd in core_order]
+        positions = [core_section.index(f"  {cmd} ") for cmd in core_order]
         self.assertEqual(positions, sorted(positions))
+
+        help_all_res = self.run_cli("--help-all")
+        self.assertEqual(help_all_res.returncode, 0, help_all_res.stdout + help_all_res.stderr)
+        out_all = help_all_res.stdout
 
         # Verify parser still registers all 32 subcommands in a single _SubParsersAction.
         parser = harness.build_parser()
@@ -187,7 +191,7 @@ class GuidedInitAndHelpTest(unittest.TestCase):
         all_commands = sorted(subparser_actions[0].choices)
         self.assertEqual(len(all_commands), 32)
         for cmd in all_commands:
-            self.assertIn(f"    {cmd}", out)
+            self.assertIn(f"  {cmd}", out_all)
             sub_help = self.run_cli(cmd, "--help")
             self.assertEqual(sub_help.returncode, 0, f"{cmd} --help failed: {sub_help.stderr}")
 
