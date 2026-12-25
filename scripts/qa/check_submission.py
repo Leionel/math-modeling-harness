@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -33,7 +34,7 @@ def file_record(path: Path, root: Path, role: str, *, pages: int | None = None, 
     return record
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-manifest", required=True)
     parser.add_argument("--paper", required=True)
@@ -46,7 +47,7 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--force", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve()
     manifest_path = resolve_path(args.run_manifest, root).resolve()
