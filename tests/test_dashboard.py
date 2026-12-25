@@ -252,6 +252,65 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("f.collect_command.powershell", js)
         self.assertNotIn("f.request_command.powershell", js)
 
+    def test_cli_rejects_missing_or_non_directory_project(self) -> None:
+        missing = Path(self.temp.name) / "does-not-exist"
+        file_path = Path(self.temp.name) / "not-a-dir.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        self.addCleanup(file_path.unlink)
+        for flag in ([], ["--snapshot"]):
+            for target, snippet in [(missing, "does not exist"), (file_path, "not a directory")]:
+                with self.subTest(target=target.name, flag=flag):
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "dashboard" / "server.py"), "--project", str(target), *flag],
+                        text=True, capture_output=True, encoding="utf-8", errors="replace", check=False,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(snippet, result.stderr)
+
+    def test_corrupt_review_and_run_index_record_warnings_and_preserve_healthy_sources(self) -> None:
+        baseline = console.snapshot(self.project)
+        healthy_source_count = len(baseline["user_sources"])
+        self.assertGreater(healthy_source_count, 0)
+        self.assertEqual(baseline["warnings"], [])
+
+        review_dir = self.project / "reports" / "review"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        good_review = review_dir / "good.json"
+        bad_review = review_dir / "bad.json"
+        good_review.write_text(
+            json.dumps({
+                "perspective": "methodology",
+                "independence_level": "independent",
+                "verdict": "pass",
+                "reviewed_at": "2026-09-20T00:00:00+00:00",
+                "findings": [],
+            }),
+            encoding="utf-8",
+        )
+        bad_review.write_text("{broken json", encoding="utf-8")
+        self.addCleanup(lambda: (good_review.unlink(missing_ok=True), bad_review.unlink(missing_ok=True)))
+
+        index_path = console.resolve_control_path(self.project, "run_index.json")
+        original_index = index_path.read_bytes() if index_path.exists() else None
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text("{not valid json", encoding="utf-8")
+        def restore_index() -> None:
+            if original_index is None:
+                index_path.unlink(missing_ok=True)
+            else:
+                index_path.write_bytes(original_index)
+        self.addCleanup(restore_index)
+
+        snap = console.snapshot(self.project)
+        self.assertGreaterEqual(len(snap["user_sources"]), healthy_source_count)
+        self.assertEqual([r["perspective"] for r in snap["reviews"]], ["methodology"])
+        warning_paths = {w["path"] for w in snap["warnings"]}
+        self.assertIn("reports/review/bad.json", warning_paths)
+        rel_index = index_path.resolve().relative_to(self.project.resolve()).as_posix()
+        self.assertIn(rel_index, warning_paths)
+        self.assertTrue(any("reports/review/bad.json" in err for err in snap["source_errors"]))
+        self.assertTrue(any(rel_index in err for err in snap["source_errors"]))
+
     def test_inspector_heading_escapes_html_metacharacters(self) -> None:
         status, page_bytes = self.get("/")
         self.assertEqual(status, 200)

@@ -1,4 +1,16 @@
 /* Read-only outcome views. All facts come from the recomputed snapshot. */
+let figurePreviewBlobs = [];
+function revokeFigureBlobs() {
+  while (figurePreviewBlobs.length) URL.revokeObjectURL(figurePreviewBlobs.pop());
+}
+function bindFigureImageFallback(img, figureId) {
+  img.addEventListener("error", () => {
+    const box = document.createElement("div");
+    box.className = "empty-figure figure-unavailable";
+    box.innerHTML = `<strong>${esc(figureId)}</strong>${tr("图片加载失败，预览暂不可用", "Image failed to load; preview unavailable")}`;
+    img.replaceWith(box);
+  });
+}
 function figureURL(f, index = 0, download = false) {
   return (
     "/api/figure?id=" +
@@ -125,7 +137,7 @@ function renderOutcomes() {
         ? `<div class="atlas">${figures
             .map((f) => {
               const index = f.previews.findIndex((p) => p.exists && p.raster);
-              return `<button class="figure-tile" data-kind="figure" data-id="${esc(f.figure_id)}" aria-pressed="${selection?.kind === "figure" && selection.id === f.figure_id}"><div class="figure-sheet">${index >= 0 ? `<img loading="lazy" src="${figureURL(f, index)}" alt="${esc(f.message || f.figure_id)}">` : `<div class="empty-figure"><strong>${esc(f.figure_id)}</strong>${tr("尚无可预览图片", "No preview image yet")}</div>`}</div><div class="figure-copy"><span class="badge">${esc(figureWord(f.kind))}</span><span class="badge">${esc(f.question_ids.join(" · ") || tr("未关联小问", "Unlinked"))}</span><h2>${esc(f.message || f.purpose || f.figure_id)}</h2><p class="small muted">${esc(f.figure_id)} · ${esc(figureWord(f.review_status))}${f.prompt ? " · " + tr("可复制生图 prompt", "Prompt available") : ""}</p></div></button>`;
+              return `<button class="figure-tile" data-kind="figure" data-id="${esc(f.figure_id)}" aria-pressed="${selection?.kind === "figure" && selection.id === f.figure_id}"><div class="figure-sheet">${index >= 0 ? `<img loading="lazy" src="${figureURL(f, index)}" alt="${esc(f.message || f.figure_id)}" data-figure-id="${esc(f.figure_id)}">` : `<div class="empty-figure"><strong>${esc(f.figure_id)}</strong>${tr("尚无可预览图片", "No preview image yet")}</div>`}</div><div class="figure-copy"><span class="badge">${esc(figureWord(f.kind))}</span><span class="badge">${esc(f.question_ids.join(" · ") || tr("未关联小问", "Unlinked"))}</span><h2>${esc(f.message || f.purpose || f.figure_id)}</h2><p class="small muted">${esc(f.figure_id)} · ${esc(figureWord(f.review_status))}${f.prompt ? " · " + tr("可复制生图 prompt", "Prompt available") : ""}</p></div></button>`;
             })
             .join("")}</div>`
         : `<div class="empty">${tr("本问还没有图约。通过论文计划的 claim_ids 关联小问；未关联图保留在独立入口。", "No linked figure briefs. Link through paper-plan claims; unlinked briefs remain separate.")}</div>`);
@@ -144,6 +156,11 @@ function renderOutcomes() {
             .join(" · "),
         ),
       );
+  $("content")
+    .querySelectorAll(".figure-sheet img")
+    .forEach((img) => {
+      bindFigureImageFallback(img, img.dataset.figureId || "");
+    });
 }
 function inspectFigure(id) {
   const f = (data.figures || []).find((f) => f.figure_id === id);
@@ -156,11 +173,53 @@ function inspectFigure(id) {
     body += `<section class="prompt-panel"><h2>${tr("生图 prompt", "Generation prompt")}</h2><p class="small">${esc(figureWord(f.prompt_state))}<br><code>${esc(f.prompt_source)}</code></p><pre>${esc(f.prompt)}</pre><button class="primary" data-atlas-copy="prompt">${tr("复制完整 prompt", "Copy full prompt")}</button></section><p class="small muted">${tr("先核对比赛 AI 规则。在可用生图工具中粘贴 prompt，生成图片仍需科学、视觉和最终尺寸复核。", "Confirm competition AI rules. Paste into an available tool; scientific, visual and final-size review remain required.")}</p><details><summary>${tr("生成与收回流程", "Generation & collection")}</summary><p class="small">${tr("仅在规则明确允许且工具可用时，先运行请求命令。生成 PNG 后保存到下列路径，再收回、登记 AI 使用并评审。复制不会执行。", "Only if allowed and a tool is available, record the request. Save the PNG at the path below, collect, disclose AI use and review. Copying does not execute.")}</p><pre>${esc(reqCmd)}</pre><button data-atlas-copy="request">${tr("复制请求命令", "Copy request command")} (${shName})</button><pre>${esc(colCmd)}</pre><button data-atlas-copy="collect">${tr("复制收回命令", "Copy collection command")} (${shName})</button></details>`;
   } else
     body += `<p class="outcome-note small">${f.kind === "data" ? tr("结果图必须由数据与绘图脚本生成。", "Plot data figures from evidence and code.") : f.kind === "concept" ? tr("结构图保留可编辑源；需要生图替代时，应在图约中明确声明。", "Keep editable concept sources; declare any illustration alternative.") : tr("先完整填写图约并声明图类型，才能提供生图 prompt。", "Fill the brief and declare its route for a generation prompt.")}</p>${f.prompt_error ? `<details><summary>${tr("图约缺项", "Brief diagnostics")}</summary><pre>${esc(f.prompt_error)}</pre></details>` : ""}`;
-  if (f.previews.some((p) => p.exists && p.inline))
+  if (f.previews.some((p) => p.exists && p.inline)) {
     $("content").insertAdjacentHTML(
       "beforeend",
-      `<section class="gallery-large"><h2>${esc(f.figure_id)} · ${tr("大图预览", "Full preview")}</h2>${f.previews.map((p, i) => (p.exists && p.inline ? `<p class="small muted"><code>${esc(p.path)}</code> · ${esc(word(p.freshness))}</p>${p.raster ? `<img src="${figureURL(f, i)}" alt="${esc(f.message || f.figure_id)}">` : `<iframe src="${figureURL(f, i)}" title="${esc(f.figure_id)} PDF"></iframe>`}` : "")).join("")}</section>`,
+      `<section class="gallery-large" id="figure-gallery"><h2>${esc(f.figure_id)} · ${tr("大图预览", "Full preview")}</h2>${f.previews
+        .map((p, i) =>
+          p.exists && p.inline
+            ? `<p class="small muted"><code>${esc(p.path)}</code> · ${esc(word(p.freshness))}</p>${
+                p.raster
+                  ? `<img src="${figureURL(f, i)}" alt="${esc(f.message || f.figure_id)}" data-figure-id="${esc(f.figure_id)}">`
+                  : `<div class="pdf-preview-slot" data-pdf-url="${esc(figureURL(f, i))}" data-pdf-title="${esc(f.figure_id)} PDF"><p class="small muted">${tr("正在检查 PDF 预览…", "Checking PDF preview…")}</p></div>`
+              }`
+            : "",
+        )
+        .join("")}</section>`,
     );
+    const gallery = $("figure-gallery");
+    if (gallery) {
+      gallery.querySelectorAll("img").forEach((img) => {
+        bindFigureImageFallback(img, img.dataset.figureId || f.figure_id);
+      });
+      gallery.querySelectorAll(".pdf-preview-slot").forEach(async (slot) => {
+        const url = slot.dataset.pdfUrl;
+        const title = slot.dataset.pdfTitle || "PDF";
+        try {
+          const res = await fetch(url);
+          if (!res.ok) throw Error(await readResponseError(res));
+          const contentType = (res.headers.get("content-type") || "").toLowerCase();
+          if (!contentType.includes("application/pdf")) {
+            throw Error(
+              tr("返回内容不是有效的 PDF", "Response is not a valid PDF"),
+            );
+          }
+          const blob = await res.blob();
+          if (!slot.isConnected) return;
+          const blobUrl = URL.createObjectURL(blob);
+          figurePreviewBlobs.push(blobUrl);
+          const iframe = document.createElement("iframe");
+          iframe.src = blobUrl;
+          iframe.title = title;
+          slot.replaceWith(iframe);
+        } catch (err) {
+          if (!slot.isConnected) return;
+          slot.innerHTML = `<div class="empty-figure figure-unavailable"><strong>${esc(f.figure_id)}</strong>${esc(tr("PDF 预览不可用：", "PDF preview unavailable: ") + err.message)}</div>`;
+        }
+      });
+    }
+  }
   return { title: f.figure_id, body };
 }
 document.addEventListener("click", async (e) => {
